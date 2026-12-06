@@ -11,7 +11,7 @@ import json
 import math
 from pathlib import Path
 import time
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -46,10 +46,13 @@ def _lanczos3_2x_downsample(hr: torch.Tensor) -> torch.Tensor:
     """Fast GPU separable Lanczos-3 2x downsampler for (B, 3, H, W)."""
     dev = hr.device
     if dev not in _LANCZOS_KERNEL_CACHE:
-        # 1D Lanczos-3 kernel for 2x downsampling centered at +0.5
         t = torch.arange(-5, 7, dtype=torch.float32, device=dev) - 0.5
         x = t * 0.5
-        k = torch.where(x.abs() < 1e-6, torch.ones_like(x), torch.sin(math.pi * x) * torch.sin(math.pi * x / 3.0) / ((math.pi * x) ** 2 / 3.0))
+        k = torch.where(
+            x.abs() < 1e-6,
+            torch.ones_like(x),
+            torch.sin(math.pi * x) * torch.sin(math.pi * x / 3.0) / ((math.pi * x) ** 2 / 3.0),
+        )
         k = torch.where(x.abs() >= 3.0, torch.zeros_like(x), k)
         k = k / k.sum()
         _LANCZOS_KERNEL_CACHE[dev] = k
@@ -75,13 +78,40 @@ def clean_downscale_batch(hr: torch.Tensor, mode: int) -> torch.Tensor:
     return _lanczos3_2x_downsample(hr)
 
 
+def _sample_patch_from_img(img: np.ndarray, ps: int, rng: np.random.Generator) -> torch.Tensor:
+    h, w, _ = img.shape
+    if h < ps or w < ps:
+        img = cv2.resize(img, (max(w, ps), max(h, ps)), interpolation=cv2.INTER_CUBIC)
+        h, w, _ = img.shape
+    best_crop = None
+    best_score = -1.0
+    trials = 2 if rng.random() < 0.7 else 1
+    for _ in range(trials):
+        y = int(rng.integers(0, (h - ps) // 2 + 1)) * 2
+        x = int(rng.integers(0, (w - ps) // 2 + 1)) * 2
+        crop = img[y : y + ps, x : x + ps]
+        score = float(np.abs(np.diff(crop.astype(np.float32), axis=1)).mean())
+        if score > best_score:
+            best_score = score
+            best_crop = crop
+    assert best_crop is not None
+    k = int(rng.integers(0, 4))
+    if k:
+        best_crop = np.rot90(best_crop, k)
+    if rng.random() < 0.5:
+        best_crop = np.fliplr(best_crop)
+    arr = np.ascontiguousarray(best_crop.transpose(2, 0, 1), dtype=np.float32) / 255.0
+    return torch.from_numpy(arr)
+
+
 class CleanPatchDataset(Dataset):
-    """Edge-aware random HR RGB patch sampler from clean stills."""
+    """Edge-aware random HR RGB patch sampler from in-RAM clean stills."""
 
     def __init__(self, frames: List[np.ndarray], patch: int, steps: int, batch: int, seed: int):
         self.frames = frames
         self.patch = patch
         self.total = steps * batch
+        self.seed = seed
         weights = []
         for f in frames:
             sub = f[::8, ::8, 1].astype(np.int16)
@@ -95,33 +125,54 @@ class CleanPatchDataset(Dataset):
         return self.total
 
     def __getitem__(self, index: int) -> torch.Tensor:
-        rng = np.random.default_rng(index + 1337)
+        rng = np.random.default_rng(self.seed * 1_000_003 + index)
         idx = int(rng.choice(len(self.frames), p=self.probs))
-        img = self.frames[idx]
-        h, w, _ = img.shape
-        ps = self.patch
-        if h < ps or w < ps:
-            img = cv2.resize(img, (max(w, ps), max(h, ps)), interpolation=cv2.INTER_CUBIC)
-            h, w, _ = img.shape
-        best_crop = None
-        best_score = -1.0
-        trials = 2 if rng.random() < 0.7 else 1
-        for _ in range(trials):
-            y = int(rng.integers(0, (h - ps) // 2 + 1)) * 2
-            x = int(rng.integers(0, (w - ps) // 2 + 1)) * 2
-            crop = img[y : y + ps, x : x + ps]
-            score = float(np.abs(np.diff(crop.astype(np.float32), axis=1)).mean())
-            if score > best_score:
-                best_score = score
-                best_crop = crop
-        assert best_crop is not None
-        k = int(rng.integers(0, 4))
-        if k:
-            best_crop = np.rot90(best_crop, k)
-        if rng.random() < 0.5:
-            best_crop = np.fliplr(best_crop)
-        arr = np.ascontiguousarray(best_crop.transpose(2, 0, 1), dtype=np.float32) / 255.0
-        return torch.from_numpy(arr)
+        return _sample_patch_from_img(self.frames[idx], self.patch, rng)
+
+
+class LazyCleanPatchDataset(Dataset):
+    """Disk-backed edge-aware HR RGB patch sampler with bounded per-worker LRU cache."""
+
+    def __init__(
+        self,
+        paths: List[Path],
+        weights: List[float],
+        patch: int,
+        steps: int,
+        batch: int,
+        seed: int,
+        cache_size: int = 256,
+    ):
+        self.paths = paths
+        self.patch = patch
+        self.total = steps * batch
+        self.seed = seed
+        self.cache_size = cache_size
+        p = np.array(weights, dtype=np.float64)
+        self.probs = p / p.sum()
+        self._cache: Dict[int, np.ndarray] = {}
+        self._order: List[int] = []
+
+    def _get_img(self, idx: int) -> np.ndarray:
+        img = self._cache.get(idx)
+        if img is not None:
+            return img
+        img = _load_rgb_frame(self.paths[idx])
+        if self.cache_size > 0:
+            if len(self._order) >= self.cache_size:
+                evict = self._order.pop(0)
+                self._cache.pop(evict, None)
+            self._cache[idx] = img
+            self._order.append(idx)
+        return img
+
+    def __len__(self) -> int:
+        return self.total
+
+    def __getitem__(self, index: int) -> torch.Tensor:
+        rng = np.random.default_rng(self.seed * 1_000_003 + index)
+        idx = int(rng.choice(len(self.paths), p=self.probs))
+        return _sample_patch_from_img(self._get_img(idx), self.patch, rng)
 
 
 @torch.no_grad()
@@ -142,19 +193,29 @@ def evaluate_clean_frames(model: ArtCNNRGB, frames: List[np.ndarray], device: to
     return {"psnr": float(np.mean(psnrs)), "ssim": float(np.mean(ssims))}
 
 
-def load_frames_from_manifest(
-    manifest_path: Path, frames_dir: Path, limit: int | None = None, exclude_group: str | None = None
-) -> List[np.ndarray]:
+def load_manifest_paths(
+    manifest_path: Path, frames_dir: Path, limit: Optional[int] = None, exclude_group: Optional[str] = None
+) -> Tuple[List[Path], List[float]]:
     entries = json.loads(manifest_path.read_text(encoding="utf-8"))
-    paths = []
+    paths: List[Path] = []
+    weights: List[float] = []
     for e in entries:
         if exclude_group and e.get("group") == exclude_group:
             continue
         p = frames_dir / e["file"]
         if p.exists():
             paths.append(p)
-    if limit is not None:
+            weights.append(float(e.get("edge_weight", 1.0)) + 1.0)
+    if limit is not None and limit > 0:
         paths = paths[:limit]
+        weights = weights[:limit]
+    return paths, weights
+
+
+def load_frames_from_manifest(
+    manifest_path: Path, frames_dir: Path, limit: Optional[int] = None, exclude_group: Optional[str] = None
+) -> List[np.ndarray]:
+    paths, _ = load_manifest_paths(manifest_path, frames_dir, limit=limit, exclude_group=exclude_group)
     with ThreadPoolExecutor(max_workers=8) as ex:
         return list(ex.map(_load_rgb_frame, paths))
 
@@ -169,13 +230,19 @@ def main() -> None:
     parser.add_argument("--family", choices=["c", "r"], default="c")
     parser.add_argument("--filters", type=int, default=16)
     parser.add_argument("--blocks", type=int, default=4)
-    parser.add_argument("--steps", type=int, default=8000)
+    parser.add_argument("--steps", type=int, default=10000)
     parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--patch", type=int, default=128)
     parser.add_argument("--lr", type=float, default=6e-4)
     parser.add_argument("--ecb", action="store_true")
     parser.add_argument("--qat-frac", type=float, default=0.25)
     parser.add_argument("--eval-every", type=int, default=2000)
+    parser.add_argument("--val-limit", type=int, default=0, help="Cap val frames (0 = use all)")
+    parser.add_argument("--exclude-group", type=str, default=None)
+    parser.add_argument("--lazy", action="store_true", help="Load training PNGs lazily from disk with LRU cache")
+    parser.add_argument("--num-workers", type=int, default=4)
+    parser.add_argument("--use-dists", action="store_true", help="Enable DISTS perceptual loss if weights are found")
+    parser.add_argument("--dists-weight", type=float, default=0.02)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -185,22 +252,45 @@ def main() -> None:
     torch.backends.cudnn.allow_tf32 = True
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Loading training frames from {args.train_frames}...", flush=True)
-    train_frames = load_frames_from_manifest(args.train_manifest, args.train_frames, exclude_group="Hayao_0")
-    val_frames = load_frames_from_manifest(args.val_manifest, args.val_frames, limit=12)
-    print(f"Loaded {len(train_frames)} train frames, {len(val_frames)} val frames on {device}", flush=True)
+    val_frames = load_frames_from_manifest(
+        args.val_manifest, args.val_frames, limit=(args.val_limit or None)
+    )
+    train_paths, train_weights = load_manifest_paths(
+        args.train_manifest, args.train_frames, exclude_group=args.exclude_group
+    )
+    use_lazy = args.lazy or len(train_paths) > 800
+    if use_lazy:
+        print(f"Using LazyCleanPatchDataset over {len(train_paths)} train PNGs, {len(val_frames)} val frames on {device}", flush=True)
+        ds: Dataset = LazyCleanPatchDataset(train_paths, train_weights, args.patch, args.steps, args.batch, args.seed)
+        nw = args.num_workers if device.type == "cuda" else 0
+        loader = DataLoader(
+            ds,
+            batch_size=args.batch,
+            shuffle=False,
+            num_workers=nw,
+            pin_memory=(device.type == "cuda"),
+            persistent_workers=(nw > 0),
+            drop_last=True,
+        )
+    else:
+        print(f"Loading {len(train_paths)} training frames into RAM from {args.train_frames}...", flush=True)
+        train_frames = load_frames_from_manifest(args.train_manifest, args.train_frames, exclude_group=args.exclude_group)
+        print(f"Loaded {len(train_frames)} train frames, {len(val_frames)} val frames on {device}", flush=True)
+        ds = CleanPatchDataset(train_frames, args.patch, args.steps, args.batch, args.seed)
+        loader = DataLoader(ds, batch_size=args.batch, shuffle=False, num_workers=0, drop_last=True)
 
     cfg = ArtCNNRGBConfig(family=args.family, filters=args.filters, blocks=args.blocks)
     model = ArtCNNRGB(cfg, use_ecb=args.ecb).to(device)
     ema_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
 
     dists_fn = None
-    dists_w = None
-    if dists_w:
-        dists_fn = DISTS(*dists_w).to(device).eval()
-
-    ds = CleanPatchDataset(train_frames, args.patch, args.steps, args.batch, args.seed)
-    loader = DataLoader(ds, batch_size=args.batch, shuffle=False, num_workers=0, drop_last=True)
+    if args.use_dists:
+        dists_w = find_dists_weights()
+        if dists_w:
+            dists_fn = DISTS(*dists_w).to(device).eval()
+            print(f"Enabled DISTS perceptual loss (weight={args.dists_weight}) from {dists_w[1]}", flush=True)
+        else:
+            print("WARNING: --use-dists requested but DISTS weights not found; continuing without DISTS.", flush=True)
 
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.steps, eta_min=args.lr * 0.03)
@@ -223,12 +313,15 @@ def main() -> None:
             pred = model(lr)
         pred_f = pred.float()
         charb = torch.sqrt((pred_f - hr) ** 2 + 1e-6).mean()
-        edge = sobel_edge_loss(pred_f.reshape(-1, 1, pred_f.shape[2], pred_f.shape[3]), hr.reshape(-1, 1, hr.shape[2], hr.shape[3]))
+        edge = sobel_edge_loss(
+            pred_f.reshape(-1, 1, pred_f.shape[2], pred_f.shape[3]),
+            hr.reshape(-1, 1, hr.shape[2], hr.shape[3]),
+        )
         fft_l = fft_magnitude_loss(pred_f, hr)
         ssim_l = ssim_loss(pred_f.clamp(0.0, 1.0), hr)
         loss = charb + 0.12 * edge + 0.04 * fft_l + 0.04 * ssim_l
         if dists_fn is not None:
-            loss = loss + 0.02 * dists_fn(pred_f.clamp(0.0, 1.0), hr).mean()
+            loss = loss + args.dists_weight * dists_fn(pred_f.clamp(0.0, 1.0), hr).mean()
 
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -253,6 +346,8 @@ def main() -> None:
             if metrics["psnr"] > best_psnr:
                 best_psnr = metrics["psnr"]
                 best_state = {k: v.detach().cpu().clone() for k, v in ema_state.items()}
+                model.load_state_dict(best_state)
+                model.export_npz(args.output)
             model.load_state_dict(saved)
 
     assert best_state is not None
