@@ -1,0 +1,26 @@
+{
+  "hf_repo_id": "8q0sb/artcnn-clean-stills-v2",
+  "hf_repo_type": "dataset",
+  "visibility": "public",
+  "source_dataset": "deepghs/danbooru2024-sfw",
+  "artifacts": [
+    {
+      "name": "frozen_manifests",
+      "path_in_repo": "manifests",
+      "hf_commit_sha": "1426bef1c45249feb8ad25aa525764559d9a2680",
+      "counts": {"train": 2085, "val": 48, "holdout": 121}
+    },
+    {
+      "name": "retrained_checkpoints_and_eval",
+      "path_in_repo": "checkpoints",
+      "eval_path_in_repo": "eval/pareto_results.json",
+      "hf_commit_sha": "eb9d39ee87bef9d160ea821d8ed8877e32a3d4ad",
+      "models": [
+        "ArtCNN_C3F8_Clean.npz",
+        "ArtCNN_C4F16_Clean.npz",
+        "ArtCNN_C4F32_Clean.npz",
+        "ArtCNN_R6F48_Clean.npz"
+      ]
+    }
+  ]
+}
