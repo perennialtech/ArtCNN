@@ -121,15 +121,31 @@ class WebGPUExportTests(unittest.TestCase):
                 "ArtCNN_C4F32_Clean_4x",
             ],
         )
+        expected_meta = {
+            "ArtCNN_C3F8_Clean": (2, "catmull_rom"),
+            "ArtCNN_C4F32_Clean": (2, "bilinear"),
+            "ArtCNN_R6F48_Clean": (2, "bilinear"),
+            "ArtCNN_C3F8_Clean_4x": (4, "catmull_rom"),
+            "ArtCNN_C4F32_Clean_4x": (4, "bilinear"),
+        }
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp)
             catalog_path = export_catalog(CKPT_DIR, out_dir, pareto_json=None)
             catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
             exported_ids = [m["id"] for m in catalog["models"]]
-            self.assertEqual(exported_ids, ["ArtCNN_C3F8_Clean", "ArtCNN_C4F32_Clean", "ArtCNN_R6F48_Clean"])
+            self.assertEqual(exported_ids, list(expected_meta.keys()))
             for m in catalog["models"]:
-                self.assertEqual(m["scale"], 2)
-                self.assertEqual(m["skip_mode"], "bilinear")
+                exp_scale, exp_skip = expected_meta[m["id"]]
+                self.assertEqual(m["scale"], exp_scale)
+                self.assertEqual(m["skip_mode"], exp_skip)
+
+        # Verify graceful skipping when only a subset of checkpoints is present
+        with tempfile.TemporaryDirectory() as tmp_ckpt, tempfile.TemporaryDirectory() as tmp_out:
+            subset_ckpt = Path(tmp_ckpt) / "ArtCNN_C3F8_Clean.npz"
+            subset_ckpt.write_bytes((CKPT_DIR / "ArtCNN_C3F8_Clean.npz").read_bytes())
+            catalog_path = export_catalog(Path(tmp_ckpt), Path(tmp_out), pareto_json=None)
+            catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+            self.assertEqual([m["id"] for m in catalog["models"]], ["ArtCNN_C3F8_Clean"])
 
 
 class PyTorchModelTests(unittest.TestCase):

@@ -136,7 +136,7 @@ function median(arr) {
   return s[Math.floor(s.length / 2)];
 }
 
-const report = { ok: false, adapter: null, parity: [], tileStitch: [], benchmarks: [], error: null };
+const report = { ok: false, adapter: null, parity: [], tileStitch: [], benchmarks: [], shippedParity: [], shippedBenchmarks: [], error: null };
 
 try {
   if (!navigator.gpu) throw new Error("navigator.gpu is unavailable");
@@ -154,7 +154,14 @@ try {
     maxTextureDimension2D: adapter.limits.maxTextureDimension2D,
   };
 
-  const device = await adapter.requestDevice(hasF16 ? { requiredFeatures: ["shader-f16"] } : undefined);
+  const deviceDesc = {};
+  if (hasF16) deviceDesc.requiredFeatures = ["shader-f16"];
+  if (adapter.limits?.maxComputeWorkgroupStorageSize > 16384) {
+    deviceDesc.requiredLimits = {
+      maxComputeWorkgroupStorageSize: Math.min(adapter.limits.maxComputeWorkgroupStorageSize, 32768),
+    };
+  }
+  const device = await adapter.requestDevice(Object.keys(deviceDesc).length ? deviceDesc : undefined);
 
   // 1. CPU vs WebGPU parity on 64x48 (tiled with tileSize=32, overlap=12) for all 4 C3F8 variants
   const pw = 64, ph = 48;
@@ -231,6 +238,65 @@ try {
     }
   }
 
+  // 4. Real shipped bundles from Web/models/catalog.json (parity + 512x512 & 1024x1024 latency)
+  const catalogRes = await fetch("/models/catalog.json");
+  if (catalogRes.ok) {
+    const catalog = await catalogRes.json();
+    for (const entry of catalog.models) {
+      const modelUrl = "/models/" + entry.manifest;
+      const scale = entry.scale || 2;
+      const modelF32 = await loadModel(modelUrl, { precision: "f32" });
+      const cpu = new CpuUpscaler(modelF32);
+      const gpuF32 = await WebGPUUpscaler.create(modelF32, { device });
+      const cpuOut = cpu.upscaleRgba(pImg, pw, ph, { scale, tileSize: 32, overlap: 12 });
+      const gpuOut = await gpuF32.upscaleRgba(pImg, pw, ph, { scale, tileSize: 32, overlap: 12 });
+      const diffF32 = maxAbsDiff(cpuOut, gpuOut);
+      gpuF32.destroy();
+      cpu.destroy();
+
+      let diffF16 = null;
+      if (hasF16) {
+        const modelF16 = await loadModel(modelUrl, { precision: "f16" });
+        const gpuF16 = await WebGPUUpscaler.create(modelF16, { device });
+        const gpuOut16 = await gpuF16.upscaleRgba(pImg, pw, ph, { scale, tileSize: 32, overlap: 12 });
+        diffF16 = maxAbsDiff(cpuOut, gpuOut16);
+        gpuF16.destroy();
+      }
+      report.shippedParity.push({ id: entry.id, scale, skipMode: entry.skip_mode, maxDiffF32: diffF32, maxDiffF16: diffF16 });
+
+      for (const prec of precisions) {
+        const model = await loadModel(modelUrl, { precision: prec });
+        const gpu = await WebGPUUpscaler.create(model, { device });
+
+        await gpu.upscaleRgba(img512, 512, 512, { scale, tileSize: 256 });
+        const t512 = [];
+        for (let r = 0; r < 3; r++) {
+          const t0 = performance.now();
+          await gpu.upscaleRgba(img512, 512, 512, { scale, tileSize: 256 });
+          t512.push(performance.now() - t0);
+        }
+
+        await gpu.upscaleRgba(img1024, 1024, 1024, { scale, tileSize: 256 });
+        const t1024 = [];
+        for (let r = 0; r < 3; r++) {
+          const t0 = performance.now();
+          await gpu.upscaleRgba(img1024, 1024, 1024, { scale, tileSize: 256 });
+          t1024.push(performance.now() - t0);
+        }
+
+        report.shippedBenchmarks.push({
+          id: entry.id,
+          precision: prec,
+          scale,
+          skipMode: entry.skip_mode,
+          ms512: Number(median(t512).toFixed(2)),
+          ms1024: Number(median(t1024).toFixed(2)),
+        });
+        gpu.destroy();
+      }
+    }
+  }
+
   device.destroy();
   report.ok = true;
 } catch (err) {
@@ -281,6 +347,15 @@ export async function runBenchmark() {
         const filePath = path.join(WEB_DIR, urlPath);
         if (fs.existsSync(filePath)) {
           res.writeHead(200, { "content-type": "application/javascript; charset=utf-8" });
+          res.end(fs.readFileSync(filePath));
+          return;
+        }
+      }
+      if (urlPath.startsWith("/models/")) {
+        const filePath = path.join(WEB_DIR, urlPath);
+        if (fs.existsSync(filePath)) {
+          const ct = filePath.endsWith(".json") ? "application/json" : "application/octet-stream";
+          res.writeHead(200, { "content-type": ct });
           res.end(fs.readFileSync(filePath));
           return;
         }
@@ -366,6 +441,30 @@ export async function runBenchmark() {
       console.log(
         `  ${b.id.padEnd(22)} ${b.precision.padEnd(5)}  ${String(b.ms512).padStart(10)} ms  ${String(b.ms1024).padStart(12)} ms`,
       );
+    }
+
+    if (report.shippedParity?.length) {
+      console.log("\nShipped Bundle CPU vs WebGPU Parity (64x48, tileSize=32, overlap=12):");
+      for (const p of report.shippedParity) {
+        console.log(`  ${p.id.padEnd(24)} (${p.scale}x, ${p.skipMode.padEnd(11)}) f32_max_lsb=${p.maxDiffF32}  f16_max_lsb=${p.maxDiffF16}`);
+        if (p.maxDiffF32 > 1) {
+          throw new Error(`Shipped WebGPU f32 parity failed for ${p.id}: maxDiff=${p.maxDiffF32} > 1`);
+        }
+        if (p.maxDiffF16 !== null && p.maxDiffF16 > 2) {
+          throw new Error(`Shipped WebGPU f16 parity failed for ${p.id}: maxDiff=${p.maxDiffF16} > 2`);
+        }
+      }
+    }
+
+    if (report.shippedBenchmarks?.length) {
+      console.log("\nShipped Bundle WebGPU Wall-Clock Latency (median of 3 runs, tileSize=256):");
+      console.log("  Model                    Prec   512x512 (ms)   1024x1024 (ms)");
+      console.log("  -------------------------------------------------------------");
+      for (const b of report.shippedBenchmarks) {
+        console.log(
+          `  ${b.id.padEnd(24)} ${b.precision.padEnd(5)}  ${String(b.ms512).padStart(10)} ms  ${String(b.ms1024).padStart(12)} ms`,
+        );
+      }
     }
 
     return report;

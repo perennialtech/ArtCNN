@@ -161,17 +161,18 @@ test("CpuUpscaler matches catalog models, overlap tiling is seam-free, and FP16 
     const b16 = loadBundleFromDisk(entry.id, "f16");
     const up32 = new CpuUpscaler(b32);
     const up16 = new CpuUpscaler(b16);
+    const scale = entry.scale || 2;
 
-    const full = up32.upscaleRgba(rgba, w, h, { scale: 2, tileSize: 256 });
-    const tiled = up32.upscaleRgba(rgba, w, h, { scale: 2, tileSize: 12, overlap: 16 });
-    assert.equal(full.length, w * 2 * h * 2 * 4);
+    const full = up32.upscaleRgba(rgba, w, h, { scale, tileSize: 256 });
+    const tiled = up32.upscaleRgba(rgba, w, h, { scale, tileSize: 12, overlap: 16 });
+    assert.equal(full.length, w * scale * h * scale * 4);
     assert.deepEqual(tiled, full, `${entry.id} tiled output diverged from full-frame`);
 
     // Alpha preserved
     assert.equal(full[3], 200);
 
     // FP16 parity (within 2 LSBs)
-    const out16 = up16.upscaleRgba(rgba, w, h, { scale: 2, tileSize: 256 });
+    const out16 = up16.upscaleRgba(rgba, w, h, { scale, tileSize: 256 });
     let maxL1 = 0;
     for (let i = 0; i < full.length; i++) {
       maxL1 = Math.max(maxL1, Math.abs(full[i] - out16[i]));

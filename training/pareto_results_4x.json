@@ -1,0 +1,1430 @@
+{
+  "scale": 4,
+  "frames": 121,
+  "provenance": {
+    "torch_version": "2.14.1+cu130",
+    "cuda_version": "13.0",
+    "device": "cuda",
+    "device_name": "NVIDIA L4",
+    "scale": 4,
+    "fp16_weights": false,
+    "rgba8unorm_quantized": true,
+    "manifest_path": "/content/data/holdout-manifest.json",
+    "manifest_sha256": "675126f264533aeb2cd303277256df4547df7cc9d187ac4c1bfa8dc8ccc22bae",
+    "frame_count": 121,
+    "cluster_count": 120
+  },
+  "models": [
+    {
+      "area_psnr": 26.618042087503873,
+      "area_ssim": 0.8628616594086008,
+      "area_lpips": 0.2880954257220276,
+      "area_dists": 0.2104722591471081,
+      "bicubic_psnr": 26.369232401906835,
+      "bicubic_ssim": 0.870318654154943,
+      "bicubic_lpips": 0.2999199013079494,
+      "bicubic_dists": 0.22866265044724646,
+      "lanczos4_psnr": 26.27756410562543,
+      "lanczos4_ssim": 0.868406417941259,
+      "lanczos4_lpips": 0.30269715596329083,
+      "lanczos4_dists": 0.23061214153431664,
+      "mean_psnr": 26.421612865012047,
+      "mean_ssim": 0.8671955771682676,
+      "mean_lpips": 0.29690416099775596,
+      "mean_dists": 0.22324901704289038,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 24.629,
+          "ssim": 0.8301,
+          "lpips": 0.33218,
+          "dists": 0.23088
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 26.795,
+          "ssim": 0.86168,
+          "lpips": 0.31198,
+          "dists": 0.22503
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 26.801,
+          "ssim": 0.88829,
+          "lpips": 0.26701,
+          "dists": 0.21826
+        }
+      },
+      "id": "Bilinear",
+      "params": 0,
+      "macs_per_px": 0,
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "3608779.png",
+            "bucket": "painterly_scenic",
+            "artist": "jingo",
+            "psnr": 19.448,
+            "ssim": 0.82904,
+            "lpips": 0.35305,
+            "dists": 0.24154
+          },
+          {
+            "file": "5586428.png",
+            "bucket": "cel_flat",
+            "artist": "kiya_machi",
+            "psnr": 19.966,
+            "ssim": 0.80854,
+            "lpips": 0.45406,
+            "dists": 0.22832
+          },
+          {
+            "file": "4008533.png",
+            "bucket": "cel_flat",
+            "artist": "len_(a-7)",
+            "psnr": 20.093,
+            "ssim": 0.81186,
+            "lpips": 0.3434,
+            "dists": 0.23198
+          },
+          {
+            "file": "5809609.png",
+            "bucket": "painterly_scenic",
+            "artist": "veni_tsubaki",
+            "psnr": 20.466,
+            "ssim": 0.74786,
+            "lpips": 0.38494,
+            "dists": 0.26956
+          },
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 20.979,
+            "ssim": 0.65203,
+            "lpips": 0.56262,
+            "dists": 0.28729
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4919079.png",
+            "bucket": "painterly_scenic",
+            "artist": "7ife",
+            "psnr": 27.604,
+            "ssim": 0.59663,
+            "lpips": 0.74937,
+            "dists": 0.3398
+          },
+          {
+            "file": "8065042.png",
+            "bucket": "standard",
+            "artist": "fries_vanquisher",
+            "psnr": 21.793,
+            "ssim": 0.8589,
+            "lpips": 0.38833,
+            "dists": 0.29325
+          },
+          {
+            "file": "5590893.png",
+            "bucket": "painterly_scenic",
+            "artist": "sawsan",
+            "psnr": 27.717,
+            "ssim": 0.7829,
+            "lpips": 0.41248,
+            "dists": 0.29161
+          },
+          {
+            "file": "6690656.png",
+            "bucket": "standard",
+            "artist": "sob_(submar1089)",
+            "psnr": 23.371,
+            "ssim": 0.84939,
+            "lpips": 0.32594,
+            "dists": 0.29158
+          },
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 20.979,
+            "ssim": 0.65203,
+            "lpips": 0.56262,
+            "dists": 0.28729
+          }
+        ]
+      }
+    },
+    {
+      "area_psnr": 27.363585585997974,
+      "area_ssim": 0.8730295980272215,
+      "area_lpips": 0.2747426523773138,
+      "area_dists": 0.20000863469336644,
+      "bicubic_psnr": 26.17334021973273,
+      "bicubic_ssim": 0.8656542695258275,
+      "bicubic_lpips": 0.31512764342560257,
+      "bicubic_dists": 0.22758528762612462,
+      "lanczos4_psnr": 26.09425163666466,
+      "lanczos4_ssim": 0.8639352617184978,
+      "lanczos4_lpips": 0.3180648012717893,
+      "lanczos4_dists": 0.22922679658763664,
+      "mean_psnr": 26.54372581413179,
+      "mean_ssim": 0.8675397097571822,
+      "mean_lpips": 0.30264503235823526,
+      "mean_dists": 0.21894023963570922,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 24.705,
+          "ssim": 0.83207,
+          "lpips": 0.33993,
+          "dists": 0.2264
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 26.891,
+          "ssim": 0.8617,
+          "lpips": 0.31836,
+          "dists": 0.22092
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 26.969,
+          "ssim": 0.88828,
+          "lpips": 0.27127,
+          "dists": 0.21382
+        }
+      },
+      "id": "Bicubic",
+      "params": 0,
+      "macs_per_px": 0,
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "3608779.png",
+            "bucket": "painterly_scenic",
+            "artist": "jingo",
+            "psnr": 19.681,
+            "ssim": 0.83268,
+            "lpips": 0.35724,
+            "dists": 0.23418
+          },
+          {
+            "file": "5586428.png",
+            "bucket": "cel_flat",
+            "artist": "kiya_machi",
+            "psnr": 19.91,
+            "ssim": 0.80857,
+            "lpips": 0.46689,
+            "dists": 0.22306
+          },
+          {
+            "file": "5809609.png",
+            "bucket": "painterly_scenic",
+            "artist": "veni_tsubaki",
+            "psnr": 20.157,
+            "ssim": 0.73787,
+            "lpips": 0.39112,
+            "dists": 0.25975
+          },
+          {
+            "file": "4008533.png",
+            "bucket": "cel_flat",
+            "artist": "len_(a-7)",
+            "psnr": 20.466,
+            "ssim": 0.81853,
+            "lpips": 0.33658,
+            "dists": 0.22107
+          },
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 20.735,
+            "ssim": 0.64592,
+            "lpips": 0.58439,
+            "dists": 0.28761
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4919079.png",
+            "bucket": "painterly_scenic",
+            "artist": "7ife",
+            "psnr": 27.344,
+            "ssim": 0.59215,
+            "lpips": 0.79464,
+            "dists": 0.34767
+          },
+          {
+            "file": "5590893.png",
+            "bucket": "painterly_scenic",
+            "artist": "sawsan",
+            "psnr": 27.582,
+            "ssim": 0.78725,
+            "lpips": 0.43156,
+            "dists": 0.29654
+          },
+          {
+            "file": "8065042.png",
+            "bucket": "standard",
+            "artist": "fries_vanquisher",
+            "psnr": 21.533,
+            "ssim": 0.85443,
+            "lpips": 0.40182,
+            "dists": 0.29252
+          },
+          {
+            "file": "6690656.png",
+            "bucket": "standard",
+            "artist": "sob_(submar1089)",
+            "psnr": 23.121,
+            "ssim": 0.84363,
+            "lpips": 0.33704,
+            "dists": 0.28822
+          },
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 20.735,
+            "ssim": 0.64592,
+            "lpips": 0.58439,
+            "dists": 0.28761
+          }
+        ]
+      }
+    },
+    {
+      "area_psnr": 27.447479509523998,
+      "area_ssim": 0.8703455658983593,
+      "area_lpips": 0.27480560368742823,
+      "area_dists": 0.19964250404972675,
+      "bicubic_psnr": 25.930675890172644,
+      "bicubic_ssim": 0.8501111012845,
+      "bicubic_lpips": 0.32480900383685246,
+      "bicubic_dists": 0.23285647955807773,
+      "lanczos4_psnr": 25.864676370959675,
+      "lanczos4_ssim": 0.848870359669047,
+      "lanczos4_lpips": 0.32753727529659743,
+      "lanczos4_dists": 0.2345481514930725,
+      "mean_psnr": 26.414277256885438,
+      "mean_ssim": 0.8564423422839686,
+      "mean_lpips": 0.3090506276069594,
+      "mean_dists": 0.22234904503362565,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 24.574,
+          "ssim": 0.81866,
+          "lpips": 0.34635,
+          "dists": 0.22908
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 26.756,
+          "ssim": 0.85126,
+          "lpips": 0.3252,
+          "dists": 0.22447
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 26.845,
+          "ssim": 0.8775,
+          "lpips": 0.27724,
+          "dists": 0.2174
+        }
+      },
+      "id": "Lanczos4",
+      "params": 0,
+      "macs_per_px": 0,
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "3608779.png",
+            "bucket": "painterly_scenic",
+            "artist": "jingo",
+            "psnr": 19.6,
+            "ssim": 0.80982,
+            "lpips": 0.36158,
+            "dists": 0.2373
+          },
+          {
+            "file": "5586428.png",
+            "bucket": "cel_flat",
+            "artist": "kiya_machi",
+            "psnr": 19.757,
+            "ssim": 0.78502,
+            "lpips": 0.47093,
+            "dists": 0.22534
+          },
+          {
+            "file": "5809609.png",
+            "bucket": "painterly_scenic",
+            "artist": "veni_tsubaki",
+            "psnr": 20.004,
+            "ssim": 0.71846,
+            "lpips": 0.39616,
+            "dists": 0.25733
+          },
+          {
+            "file": "4008533.png",
+            "bucket": "cel_flat",
+            "artist": "len_(a-7)",
+            "psnr": 20.415,
+            "ssim": 0.79002,
+            "lpips": 0.34379,
+            "dists": 0.21666
+          },
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 20.603,
+            "ssim": 0.63244,
+            "lpips": 0.59337,
+            "dists": 0.29376
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4919079.png",
+            "bucket": "painterly_scenic",
+            "artist": "7ife",
+            "psnr": 27.205,
+            "ssim": 0.58417,
+            "lpips": 0.80461,
+            "dists": 0.34959
+          },
+          {
+            "file": "5590893.png",
+            "bucket": "painterly_scenic",
+            "artist": "sawsan",
+            "psnr": 27.378,
+            "ssim": 0.77841,
+            "lpips": 0.44177,
+            "dists": 0.30801
+          },
+          {
+            "file": "8065042.png",
+            "bucket": "standard",
+            "artist": "fries_vanquisher",
+            "psnr": 21.366,
+            "ssim": 0.83535,
+            "lpips": 0.40841,
+            "dists": 0.29549
+          },
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 20.603,
+            "ssim": 0.63244,
+            "lpips": 0.59337,
+            "dists": 0.29376
+          },
+          {
+            "file": "6690656.png",
+            "bucket": "standard",
+            "artist": "sob_(submar1089)",
+            "psnr": 22.978,
+            "ssim": 0.83057,
+            "lpips": 0.34311,
+            "dists": 0.29155
+          }
+        ]
+      }
+    },
+    {
+      "area_psnr": 29.017703415912262,
+      "area_ssim": 0.9013281100052447,
+      "area_lpips": 0.1286698660759394,
+      "area_dists": 0.12587880300096244,
+      "bicubic_psnr": 27.210271327403273,
+      "bicubic_ssim": 0.8866475899357441,
+      "bicubic_lpips": 0.15632647115829562,
+      "bicubic_dists": 0.16564568310729727,
+      "lanczos4_psnr": 27.10581998306178,
+      "lanczos4_ssim": 0.8842702468564688,
+      "lanczos4_lpips": 0.1604941166814201,
+      "lanczos4_dists": 0.17033156284616013,
+      "mean_psnr": 27.777931575459107,
+      "mean_ssim": 0.8907486489324858,
+      "mean_lpips": 0.14849681797188505,
+      "mean_dists": 0.15395201631813996,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 25.775,
+          "ssim": 0.86105,
+          "lpips": 0.16398,
+          "dists": 0.15754
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 28.003,
+          "ssim": 0.88135,
+          "lpips": 0.16568,
+          "dists": 0.15718
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 28.395,
+          "ssim": 0.91262,
+          "lpips": 0.12482,
+          "dists": 0.14921
+        }
+      },
+      "id": "ArtCNN_C3F8_Clean_4x",
+      "arch": "C3F8",
+      "scale": 4,
+      "skip_mode": "catmull_rom",
+      "params": 6088,
+      "macs_per_px": 5976,
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "5809609.png",
+            "bucket": "painterly_scenic",
+            "artist": "veni_tsubaki",
+            "psnr": 20.896,
+            "ssim": 0.76611,
+            "lpips": 0.25987,
+            "dists": 0.22129
+          },
+          {
+            "file": "3608779.png",
+            "bucket": "painterly_scenic",
+            "artist": "jingo",
+            "psnr": 21.085,
+            "ssim": 0.88708,
+            "lpips": 0.1516,
+            "dists": 0.17979
+          },
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 21.091,
+            "ssim": 0.66659,
+            "lpips": 0.37769,
+            "dists": 0.25987
+          },
+          {
+            "file": "5586428.png",
+            "bucket": "cel_flat",
+            "artist": "kiya_machi",
+            "psnr": 21.48,
+            "ssim": 0.87071,
+            "lpips": 0.17934,
+            "dists": 0.15017
+          },
+          {
+            "file": "4337329.png",
+            "bucket": "cel_flat",
+            "artist": "oekakizuki",
+            "psnr": 21.945,
+            "ssim": 0.74293,
+            "lpips": 0.23498,
+            "dists": 0.20408
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4919079.png",
+            "bucket": "painterly_scenic",
+            "artist": "7ife",
+            "psnr": 27.419,
+            "ssim": 0.59261,
+            "lpips": 0.65221,
+            "dists": 0.33451
+          },
+          {
+            "file": "4426265.png",
+            "bucket": "painterly_scenic",
+            "artist": "daruma_karei",
+            "psnr": 30.554,
+            "ssim": 0.721,
+            "lpips": 0.55223,
+            "dists": 0.29525
+          },
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 21.091,
+            "ssim": 0.66659,
+            "lpips": 0.37769,
+            "dists": 0.25987
+          },
+          {
+            "file": "5503065.png",
+            "bucket": "standard",
+            "artist": "nvl",
+            "psnr": 27.763,
+            "ssim": 0.69426,
+            "lpips": 0.44175,
+            "dists": 0.25245
+          },
+          {
+            "file": "6690656.png",
+            "bucket": "standard",
+            "artist": "sob_(submar1089)",
+            "psnr": 24.353,
+            "ssim": 0.87251,
+            "lpips": 0.18272,
+            "dists": 0.2398
+          }
+        ]
+      },
+      "pareto_optimal": true
+    },
+    {
+      "area_psnr": 30.345229022231763,
+      "area_ssim": 0.9184798844589674,
+      "area_lpips": 0.09153639235002689,
+      "area_dists": 0.08594745693127971,
+      "bicubic_psnr": 28.27550153023531,
+      "bicubic_ssim": 0.9024666996041605,
+      "bicubic_lpips": 0.11224788719834375,
+      "bicubic_dists": 0.10941838085158798,
+      "lanczos4_psnr": 28.172471546361063,
+      "lanczos4_ssim": 0.9001957458898056,
+      "lanczos4_lpips": 0.11503150123209993,
+      "lanczos4_dists": 0.11488906066279767,
+      "mean_psnr": 28.931067366276043,
+      "mean_ssim": 0.9070474433176444,
+      "mean_lpips": 0.10627192692682352,
+      "mean_dists": 0.10341829948188845,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 26.841,
+          "ssim": 0.88236,
+          "lpips": 0.11585,
+          "dists": 0.10493
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 29.089,
+          "ssim": 0.8958,
+          "lpips": 0.12287,
+          "dists": 0.11059
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 29.651,
+          "ssim": 0.92866,
+          "lpips": 0.08565,
+          "dists": 0.09561
+        }
+      },
+      "id": "ArtCNN_C4F32_Clean_4x",
+      "arch": "C4F32",
+      "scale": 4,
+      "skip_mode": "bilinear",
+      "params": 61136,
+      "macs_per_px": 60768,
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "5809609.png",
+            "bucket": "painterly_scenic",
+            "artist": "veni_tsubaki",
+            "psnr": 21.465,
+            "ssim": 0.78299,
+            "lpips": 0.21645,
+            "dists": 0.19725
+          },
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 21.524,
+            "ssim": 0.68355,
+            "lpips": 0.32266,
+            "dists": 0.24723
+          },
+          {
+            "file": "3608779.png",
+            "bucket": "painterly_scenic",
+            "artist": "jingo",
+            "psnr": 22.591,
+            "ssim": 0.92021,
+            "lpips": 0.08153,
+            "dists": 0.12051
+          },
+          {
+            "file": "5586428.png",
+            "bucket": "cel_flat",
+            "artist": "kiya_machi",
+            "psnr": 22.844,
+            "ssim": 0.90151,
+            "lpips": 0.10516,
+            "dists": 0.09441
+          },
+          {
+            "file": "5740874.png",
+            "bucket": "cel_flat",
+            "artist": "chamochi",
+            "psnr": 22.885,
+            "ssim": 0.74489,
+            "lpips": 0.21859,
+            "dists": 0.14684
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4919079.png",
+            "bucket": "painterly_scenic",
+            "artist": "7ife",
+            "psnr": 27.444,
+            "ssim": 0.59711,
+            "lpips": 0.59553,
+            "dists": 0.33846
+          },
+          {
+            "file": "4426265.png",
+            "bucket": "painterly_scenic",
+            "artist": "daruma_karei",
+            "psnr": 30.677,
+            "ssim": 0.72534,
+            "lpips": 0.5278,
+            "dists": 0.30853
+          },
+          {
+            "file": "5503065.png",
+            "bucket": "standard",
+            "artist": "nvl",
+            "psnr": 28.659,
+            "ssim": 0.70848,
+            "lpips": 0.40828,
+            "dists": 0.26045
+          },
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 21.524,
+            "ssim": 0.68355,
+            "lpips": 0.32266,
+            "dists": 0.24723
+          },
+          {
+            "file": "5809609.png",
+            "bucket": "painterly_scenic",
+            "artist": "veni_tsubaki",
+            "psnr": 21.465,
+            "ssim": 0.78299,
+            "lpips": 0.21645,
+            "dists": 0.19725
+          }
+        ]
+      },
+      "pareto_optimal": true
+    }
+  ],
+  "chained_2x_models": {
+    "ArtCNN_C3F8_Clean": {
+      "area_psnr": 29.49778619756866,
+      "area_ssim": 0.9067102734707604,
+      "area_lpips": 0.1237378659973706,
+      "area_dists": 0.11994806941875741,
+      "bicubic_psnr": 26.71150708007094,
+      "bicubic_ssim": 0.8809643496166576,
+      "bicubic_lpips": 0.16978164288130673,
+      "bicubic_dists": 0.1793625674957086,
+      "lanczos4_psnr": 26.58992938692429,
+      "lanczos4_ssim": 0.8783177964943499,
+      "lanczos4_lpips": 0.17453096482194652,
+      "lanczos4_dists": 0.1842662844776122,
+      "mean_psnr": 27.599740888187966,
+      "mean_ssim": 0.8886641398605893,
+      "mean_lpips": 0.15601682456687463,
+      "mean_dists": 0.16119230713069274,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 25.583,
+          "ssim": 0.85865,
+          "lpips": 0.17225,
+          "dists": 0.1656
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 27.827,
+          "ssim": 0.87912,
+          "lpips": 0.17244,
+          "dists": 0.16305
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 28.219,
+          "ssim": 0.91081,
+          "lpips": 0.13277,
+          "dists": 0.15748
+        }
+      },
+      "id": "ArtCNN_C3F8_Clean_chained2x",
+      "arch": "C3F8",
+      "params": 3460,
+      "macs_per_px": 16920,
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "5809609.png",
+            "bucket": "painterly_scenic",
+            "artist": "veni_tsubaki",
+            "psnr": 20.71,
+            "ssim": 0.76142,
+            "lpips": 0.271,
+            "dists": 0.23226
+          },
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 20.872,
+            "ssim": 0.66064,
+            "lpips": 0.38821,
+            "dists": 0.26837
+          },
+          {
+            "file": "3608779.png",
+            "bucket": "painterly_scenic",
+            "artist": "jingo",
+            "psnr": 21.155,
+            "ssim": 0.88812,
+            "lpips": 0.15457,
+            "dists": 0.18018
+          },
+          {
+            "file": "5586428.png",
+            "bucket": "cel_flat",
+            "artist": "kiya_machi",
+            "psnr": 21.215,
+            "ssim": 0.86709,
+            "lpips": 0.20188,
+            "dists": 0.15916
+          },
+          {
+            "file": "4337329.png",
+            "bucket": "cel_flat",
+            "artist": "oekakizuki",
+            "psnr": 21.625,
+            "ssim": 0.73712,
+            "lpips": 0.25727,
+            "dists": 0.21409
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4919079.png",
+            "bucket": "painterly_scenic",
+            "artist": "7ife",
+            "psnr": 27.259,
+            "ssim": 0.5891,
+            "lpips": 0.66438,
+            "dists": 0.34042
+          },
+          {
+            "file": "4426265.png",
+            "bucket": "painterly_scenic",
+            "artist": "daruma_karei",
+            "psnr": 30.373,
+            "ssim": 0.71696,
+            "lpips": 0.56622,
+            "dists": 0.29805
+          },
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 20.872,
+            "ssim": 0.66064,
+            "lpips": 0.38821,
+            "dists": 0.26837
+          },
+          {
+            "file": "5503065.png",
+            "bucket": "standard",
+            "artist": "nvl",
+            "psnr": 27.615,
+            "ssim": 0.6897,
+            "lpips": 0.45436,
+            "dists": 0.26337
+          },
+          {
+            "file": "8065042.png",
+            "bucket": "standard",
+            "artist": "fries_vanquisher",
+            "psnr": 22.816,
+            "ssim": 0.90192,
+            "lpips": 0.20794,
+            "dists": 0.25269
+          }
+        ]
+      }
+    },
+    "ArtCNN_C4F32_Clean": {
+      "area_psnr": 30.73662928134914,
+      "area_ssim": 0.9221170923926614,
+      "area_lpips": 0.08970422743750382,
+      "area_dists": 0.08822572822413169,
+      "bicubic_psnr": 27.10136407936604,
+      "bicubic_ssim": 0.8899893750829145,
+      "bicubic_lpips": 0.14280254797132547,
+      "bicubic_dists": 0.15482866271468235,
+      "lanczos4_psnr": 26.916658098305305,
+      "lanczos4_ssim": 0.8862492525873106,
+      "lanczos4_lpips": 0.14885126670037419,
+      "lanczos4_dists": 0.16234101096460643,
+      "mean_psnr": 28.25155048634016,
+      "mean_ssim": 0.8994519066876289,
+      "mean_lpips": 0.1271193473697345,
+      "mean_dists": 0.1351318006344735,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 26.153,
+          "ssim": 0.87259,
+          "lpips": 0.13922,
+          "dists": 0.13817
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 28.469,
+          "ssim": 0.8891,
+          "lpips": 0.1429,
+          "dists": 0.13799
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 28.916,
+          "ssim": 0.92109,
+          "lpips": 0.10625,
+          "dists": 0.131
+        }
+      },
+      "id": "ArtCNN_C4F32_Clean_chained2x",
+      "arch": "C4F32",
+      "params": 50732,
+      "macs_per_px": 252000,
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 20.936,
+            "ssim": 0.66709,
+            "lpips": 0.35304,
+            "dists": 0.25778
+          },
+          {
+            "file": "5809609.png",
+            "bucket": "painterly_scenic",
+            "artist": "veni_tsubaki",
+            "psnr": 21.008,
+            "ssim": 0.77172,
+            "lpips": 0.24425,
+            "dists": 0.21917
+          },
+          {
+            "file": "5586428.png",
+            "bucket": "cel_flat",
+            "artist": "kiya_machi",
+            "psnr": 21.936,
+            "ssim": 0.8854,
+            "lpips": 0.14956,
+            "dists": 0.12999
+          },
+          {
+            "file": "3608779.png",
+            "bucket": "painterly_scenic",
+            "artist": "jingo",
+            "psnr": 22.061,
+            "ssim": 0.91036,
+            "lpips": 0.11392,
+            "dists": 0.14036
+          },
+          {
+            "file": "4337329.png",
+            "bucket": "cel_flat",
+            "artist": "oekakizuki",
+            "psnr": 22.157,
+            "ssim": 0.76021,
+            "lpips": 0.20283,
+            "dists": 0.18514
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4919079.png",
+            "bucket": "painterly_scenic",
+            "artist": "7ife",
+            "psnr": 27.185,
+            "ssim": 0.59016,
+            "lpips": 0.61387,
+            "dists": 0.32722
+          },
+          {
+            "file": "4426265.png",
+            "bucket": "painterly_scenic",
+            "artist": "daruma_karei",
+            "psnr": 30.33,
+            "ssim": 0.71305,
+            "lpips": 0.53253,
+            "dists": 0.30304
+          },
+          {
+            "file": "5503065.png",
+            "bucket": "standard",
+            "artist": "nvl",
+            "psnr": 27.976,
+            "ssim": 0.69237,
+            "lpips": 0.40981,
+            "dists": 0.26511
+          },
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 20.936,
+            "ssim": 0.66709,
+            "lpips": 0.35304,
+            "dists": 0.25778
+          },
+          {
+            "file": "6690656.png",
+            "bucket": "standard",
+            "artist": "sob_(submar1089)",
+            "psnr": 24.706,
+            "ssim": 0.87987,
+            "lpips": 0.16476,
+            "dists": 0.23258
+          }
+        ]
+      }
+    },
+    "ArtCNN_R6F48_Clean": {
+      "area_psnr": 31.201778497621696,
+      "area_ssim": 0.9270228211544762,
+      "area_lpips": 0.08237592063166878,
+      "area_dists": 0.07990113270184225,
+      "bicubic_psnr": 27.271351156571,
+      "bicubic_ssim": 0.8940991074585718,
+      "bicubic_lpips": 0.13525511786218516,
+      "bicubic_dists": 0.14522890758908485,
+      "lanczos4_psnr": 27.05166821545051,
+      "lanczos4_ssim": 0.8898913431758723,
+      "lanczos4_lpips": 0.142252289774743,
+      "lanczos4_dists": 0.15346630594947122,
+      "mean_psnr": 28.508265956547735,
+      "mean_ssim": 0.9036710905963067,
+      "mean_lpips": 0.11996110942286564,
+      "mean_dists": 0.12619878208013277,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 26.362,
+          "ssim": 0.87736,
+          "lpips": 0.13333,
+          "dists": 0.13
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 28.724,
+          "ssim": 0.8932,
+          "lpips": 0.1353,
+          "dists": 0.12894
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 29.194,
+          "ssim": 0.9252,
+          "lpips": 0.09901,
+          "dists": 0.12186
+        }
+      },
+      "id": "ArtCNN_R6F48_Clean_chained2x",
+      "arch": "R6F48",
+      "params": 277020,
+      "macs_per_px": 1380240,
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 20.987,
+            "ssim": 0.66904,
+            "lpips": 0.34665,
+            "dists": 0.24493
+          },
+          {
+            "file": "5809609.png",
+            "bucket": "painterly_scenic",
+            "artist": "veni_tsubaki",
+            "psnr": 21.36,
+            "ssim": 0.78096,
+            "lpips": 0.22238,
+            "dists": 0.20587
+          },
+          {
+            "file": "5586428.png",
+            "bucket": "cel_flat",
+            "artist": "kiya_machi",
+            "psnr": 22.162,
+            "ssim": 0.89142,
+            "lpips": 0.13815,
+            "dists": 0.12074
+          },
+          {
+            "file": "4337329.png",
+            "bucket": "cel_flat",
+            "artist": "oekakizuki",
+            "psnr": 22.341,
+            "ssim": 0.76713,
+            "lpips": 0.19871,
+            "dists": 0.17654
+          },
+          {
+            "file": "3608779.png",
+            "bucket": "painterly_scenic",
+            "artist": "jingo",
+            "psnr": 22.429,
+            "ssim": 0.91615,
+            "lpips": 0.10676,
+            "dists": 0.13242
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4919079.png",
+            "bucket": "painterly_scenic",
+            "artist": "7ife",
+            "psnr": 27.314,
+            "ssim": 0.59254,
+            "lpips": 0.57551,
+            "dists": 0.29968
+          },
+          {
+            "file": "4426265.png",
+            "bucket": "painterly_scenic",
+            "artist": "daruma_karei",
+            "psnr": 30.462,
+            "ssim": 0.71382,
+            "lpips": 0.47065,
+            "dists": 0.27305
+          },
+          {
+            "file": "4482065.png",
+            "bucket": "painterly_scenic",
+            "artist": "oito_(bowstringsmall)",
+            "psnr": 20.987,
+            "ssim": 0.66904,
+            "lpips": 0.34665,
+            "dists": 0.24493
+          },
+          {
+            "file": "5503065.png",
+            "bucket": "standard",
+            "artist": "nvl",
+            "psnr": 28.172,
+            "ssim": 0.6963,
+            "lpips": 0.36037,
+            "dists": 0.23732
+          },
+          {
+            "file": "6690656.png",
+            "bucket": "standard",
+            "artist": "sob_(submar1089)",
+            "psnr": 24.902,
+            "ssim": 0.88347,
+            "lpips": 0.15862,
+            "dists": 0.22206
+          }
+        ]
+      }
+    }
+  },
+  "paired_native_4x_vs_chained_2x": {
+    "ArtCNN_C3F8_Clean_4x_vs_ArtCNN_C3F8_Clean_chained2x": {
+      "psnr": {
+        "mean_delta": 0.17819,
+        "ci95_lo": 0.14576,
+        "ci95_hi": 0.20732,
+        "p_value": 0.0005,
+        "n_clusters": 120,
+        "n_frames": 121
+      },
+      "ssim": {
+        "mean_delta": 0.00208,
+        "ci95_lo": 0.00175,
+        "ci95_hi": 0.00243,
+        "p_value": 0.0005,
+        "n_clusters": 120,
+        "n_frames": 121
+      },
+      "lpips": {
+        "mean_delta": -0.00752,
+        "ci95_lo": -0.0088,
+        "ci95_hi": -0.00627,
+        "p_value": 0.0005,
+        "n_clusters": 120,
+        "n_frames": 121
+      },
+      "dists": {
+        "mean_delta": -0.00724,
+        "ci95_lo": -0.00821,
+        "ci95_hi": -0.00632,
+        "p_value": 0.0005,
+        "n_clusters": 120,
+        "n_frames": 121
+      },
+      "per_bucket": {
+        "cel_flat": {
+          "psnr": {
+            "mean_delta": 0.1916,
+            "ci95_lo": 0.11568,
+            "ci95_hi": 0.25525,
+            "p_value": 0.0005,
+            "n_clusters": 21,
+            "n_frames": 21
+          },
+          "ssim": {
+            "mean_delta": 0.0024,
+            "ci95_lo": 0.00142,
+            "ci95_hi": 0.00339,
+            "p_value": 0.001,
+            "n_clusters": 21,
+            "n_frames": 21
+          },
+          "lpips": {
+            "mean_delta": -0.00827,
+            "ci95_lo": -0.01129,
+            "ci95_hi": -0.00555,
+            "p_value": 0.0005,
+            "n_clusters": 21,
+            "n_frames": 21
+          },
+          "dists": {
+            "mean_delta": -0.00807,
+            "ci95_lo": -0.0098,
+            "ci95_hi": -0.00622,
+            "p_value": 0.0005,
+            "n_clusters": 21,
+            "n_frames": 21
+          }
+        },
+        "painterly_scenic": {
+          "psnr": {
+            "mean_delta": 0.17558,
+            "ci95_lo": 0.1198,
+            "ci95_hi": 0.22177,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          },
+          "ssim": {
+            "mean_delta": 0.00222,
+            "ci95_lo": 0.00174,
+            "ci95_hi": 0.0027,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          },
+          "lpips": {
+            "mean_delta": -0.00677,
+            "ci95_lo": -0.00837,
+            "ci95_hi": -0.0051,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          },
+          "dists": {
+            "mean_delta": -0.00586,
+            "ci95_lo": -0.00735,
+            "ci95_hi": -0.00433,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          }
+        },
+        "standard": {
+          "psnr": {
+            "mean_delta": 0.17517,
+            "ci95_lo": 0.13048,
+            "ci95_hi": 0.21925,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          },
+          "ssim": {
+            "mean_delta": 0.00181,
+            "ci95_lo": 0.0013,
+            "ci95_hi": 0.00231,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          },
+          "lpips": {
+            "mean_delta": -0.00795,
+            "ci95_lo": -0.01026,
+            "ci95_hi": -0.00576,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          },
+          "dists": {
+            "mean_delta": -0.00827,
+            "ci95_lo": -0.00963,
+            "ci95_hi": -0.00678,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          }
+        }
+      }
+    },
+    "ArtCNN_C4F32_Clean_4x_vs_ArtCNN_C4F32_Clean_chained2x": {
+      "psnr": {
+        "mean_delta": 0.67952,
+        "ci95_lo": 0.60302,
+        "ci95_hi": 0.75971,
+        "p_value": 0.0005,
+        "n_clusters": 120,
+        "n_frames": 121
+      },
+      "ssim": {
+        "mean_delta": 0.0076,
+        "ci95_lo": 0.00654,
+        "ci95_hi": 0.00872,
+        "p_value": 0.0005,
+        "n_clusters": 120,
+        "n_frames": 121
+      },
+      "lpips": {
+        "mean_delta": -0.02085,
+        "ci95_lo": -0.02423,
+        "ci95_hi": -0.0177,
+        "p_value": 0.0005,
+        "n_clusters": 120,
+        "n_frames": 121
+      },
+      "dists": {
+        "mean_delta": -0.03171,
+        "ci95_lo": -0.03524,
+        "ci95_hi": -0.02835,
+        "p_value": 0.0005,
+        "n_clusters": 120,
+        "n_frames": 121
+      },
+      "per_bucket": {
+        "cel_flat": {
+          "psnr": {
+            "mean_delta": 0.68736,
+            "ci95_lo": 0.53273,
+            "ci95_hi": 0.85809,
+            "p_value": 0.0005,
+            "n_clusters": 21,
+            "n_frames": 21
+          },
+          "ssim": {
+            "mean_delta": 0.00977,
+            "ci95_lo": 0.00673,
+            "ci95_hi": 0.01325,
+            "p_value": 0.0005,
+            "n_clusters": 21,
+            "n_frames": 21
+          },
+          "lpips": {
+            "mean_delta": -0.02337,
+            "ci95_lo": -0.0317,
+            "ci95_hi": -0.01583,
+            "p_value": 0.0005,
+            "n_clusters": 21,
+            "n_frames": 21
+          },
+          "dists": {
+            "mean_delta": -0.03324,
+            "ci95_lo": -0.04073,
+            "ci95_hi": -0.02584,
+            "p_value": 0.0005,
+            "n_clusters": 21,
+            "n_frames": 21
+          }
+        },
+        "painterly_scenic": {
+          "psnr": {
+            "mean_delta": 0.62067,
+            "ci95_lo": 0.51452,
+            "ci95_hi": 0.73075,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          },
+          "ssim": {
+            "mean_delta": 0.0067,
+            "ci95_lo": 0.00543,
+            "ci95_hi": 0.00796,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          },
+          "lpips": {
+            "mean_delta": -0.02003,
+            "ci95_lo": -0.024,
+            "ci95_hi": -0.01606,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          },
+          "dists": {
+            "mean_delta": -0.0274,
+            "ci95_lo": -0.03222,
+            "ci95_hi": -0.02274,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          }
+        },
+        "standard": {
+          "psnr": {
+            "mean_delta": 0.73506,
+            "ci95_lo": 0.58179,
+            "ci95_hi": 0.87666,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          },
+          "ssim": {
+            "mean_delta": 0.00757,
+            "ci95_lo": 0.00574,
+            "ci95_hi": 0.00945,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          },
+          "lpips": {
+            "mean_delta": -0.0206,
+            "ci95_lo": -0.02658,
+            "ci95_hi": -0.01465,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          },
+          "dists": {
+            "mean_delta": -0.03539,
+            "ci95_lo": -0.04103,
+            "ci95_hi": -0.02953,
+            "p_value": 0.0005,
+            "n_clusters": 50,
+            "n_frames": 50
+          }
+        }
+      }
+    }
+  }
+}

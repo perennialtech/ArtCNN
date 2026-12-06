@@ -111,7 +111,14 @@ export class WebGPUUpscaler {
         if (wantF16 && !adapter.features.has("shader-f16")) {
           throw new Error("This WebGPU adapter does not support shader-f16 for FP16 weights.");
         }
-        return adapter.requestDevice(wantF16 ? { requiredFeatures: ["shader-f16"] } : undefined);
+        const desc = {};
+        if (wantF16) desc.requiredFeatures = ["shader-f16"];
+        if (adapter.limits?.maxComputeWorkgroupStorageSize > 16384) {
+          desc.requiredLimits = {
+            maxComputeWorkgroupStorageSize: Math.min(adapter.limits.maxComputeWorkgroupStorageSize, 32768),
+          };
+        }
+        return adapter.requestDevice(Object.keys(desc).length ? desc : undefined);
       })());
 
     if (wantF16 && !device.features.has("shader-f16")) {

@@ -1,0 +1,1837 @@
+{
+  "scale": 2,
+  "frames": 210,
+  "provenance": {
+    "torch_version": "2.14.1+cu130",
+    "cuda_version": "13.0",
+    "device": "cuda",
+    "device_name": "NVIDIA L4",
+    "scale": 2,
+    "fp16_weights": false,
+    "rgba8unorm_quantized": true,
+    "manifest_path": "/content/data/holdout-v3-manifest.json",
+    "manifest_sha256": "5a7fb0c3d2dc1b90e727a35fe4fb79a94f8b9a5030f68ebc48a210a2de445518",
+    "frame_count": 210,
+    "cluster_count": 210
+  },
+  "models": [
+    {
+      "area_psnr": 31.06477256628991,
+      "area_ssim": 0.9385497130098797,
+      "area_lpips": 0.11838847398757935,
+      "area_dists": 0.11641788567815509,
+      "bicubic_psnr": 31.861793171180977,
+      "bicubic_ssim": 0.947466710635594,
+      "bicubic_lpips": 0.09591027316415594,
+      "bicubic_dists": 0.10091976807230994,
+      "lanczos4_psnr": 31.545337546427643,
+      "lanczos4_ssim": 0.9441999080635253,
+      "lanczos4_lpips": 0.1017792945284219,
+      "lanczos4_dists": 0.10756635240146092,
+      "mean_psnr": 31.490634427966175,
+      "mean_ssim": 0.9434054439029996,
+      "mean_lpips": 0.10535934722671907,
+      "mean_dists": 0.10830133538397531,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 70,
+          "psnr": 30.371,
+          "ssim": 0.93535,
+          "lpips": 0.11266,
+          "dists": 0.10759
+        },
+        "painterly_scenic": {
+          "count": 70,
+          "psnr": 31.929,
+          "ssim": 0.93905,
+          "lpips": 0.1136,
+          "dists": 0.11296
+        },
+        "standard": {
+          "count": 70,
+          "psnr": 32.172,
+          "ssim": 0.95581,
+          "lpips": 0.08982,
+          "dists": 0.10436
+        }
+      },
+      "id": "Bilinear",
+      "params": 0,
+      "macs_per_px": 0,
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "3036558.png",
+            "bucket": "cel_flat",
+            "artist": "nilitsu",
+            "psnr": 22.608,
+            "ssim": 0.86901,
+            "lpips": 0.19664,
+            "dists": 0.14449
+          },
+          {
+            "file": "5511162.png",
+            "bucket": "cel_flat",
+            "artist": "skykain",
+            "psnr": 23.498,
+            "ssim": 0.92017,
+            "lpips": 0.17746,
+            "dists": 0.13206
+          },
+          {
+            "file": "4215675.png",
+            "bucket": "painterly_scenic",
+            "artist": "nihoshi_(bipedal_s)",
+            "psnr": 23.69,
+            "ssim": 0.84252,
+            "lpips": 0.19094,
+            "dists": 0.14376
+          },
+          {
+            "file": "5156229.png",
+            "bucket": "cel_flat",
+            "artist": "mil7uka",
+            "psnr": 23.98,
+            "ssim": 0.78734,
+            "lpips": 0.1387,
+            "dists": 0.13587
+          },
+          {
+            "file": "4496835.png",
+            "bucket": "cel_flat",
+            "artist": "urushihara_satoshi",
+            "psnr": 24.768,
+            "ssim": 0.87262,
+            "lpips": 0.19359,
+            "dists": 0.18533
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4433154.png",
+            "bucket": "painterly_scenic",
+            "artist": "saiki_yuzuri",
+            "psnr": 29.37,
+            "ssim": 0.77142,
+            "lpips": 0.21398,
+            "dists": 0.19498
+          },
+          {
+            "file": "4496835.png",
+            "bucket": "cel_flat",
+            "artist": "urushihara_satoshi",
+            "psnr": 24.768,
+            "ssim": 0.87262,
+            "lpips": 0.19359,
+            "dists": 0.18533
+          },
+          {
+            "file": "2390059.png",
+            "bucket": "painterly_scenic",
+            "artist": "viki-vaki",
+            "psnr": 31.301,
+            "ssim": 0.9236,
+            "lpips": 0.14173,
+            "dists": 0.18268
+          },
+          {
+            "file": "7669174.png",
+            "bucket": "painterly_scenic",
+            "artist": "oysterfried",
+            "psnr": 35.953,
+            "ssim": 0.95712,
+            "lpips": 0.09421,
+            "dists": 0.17138
+          },
+          {
+            "file": "7474005.png",
+            "bucket": "painterly_scenic",
+            "artist": "kanpaithighs",
+            "psnr": 33.349,
+            "ssim": 0.82981,
+            "lpips": 0.27507,
+            "dists": 0.17027
+          }
+        ]
+      }
+    },
+    {
+      "area_psnr": 32.710237215783025,
+      "area_ssim": 0.9529067411309197,
+      "area_lpips": 0.09065422429037946,
+      "area_dists": 0.08816036354927789,
+      "bicubic_psnr": 32.98741857573234,
+      "bicubic_ssim": 0.9550718086106437,
+      "bicubic_lpips": 0.08235882518458225,
+      "bicubic_dists": 0.08152754022961571,
+      "lanczos4_psnr": 32.539988249816275,
+      "lanczos4_ssim": 0.9509912530581156,
+      "lanczos4_lpips": 0.09050399960417832,
+      "lanczos4_dists": 0.089137883129574,
+      "mean_psnr": 32.74588134711055,
+      "mean_ssim": 0.9529899342665596,
+      "mean_lpips": 0.08783901635971335,
+      "mean_dists": 0.08627526230282252,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 70,
+          "psnr": 31.722,
+          "ssim": 0.94752,
+          "lpips": 0.09358,
+          "dists": 0.08498
+        },
+        "painterly_scenic": {
+          "count": 70,
+          "psnr": 32.959,
+          "ssim": 0.94825,
+          "lpips": 0.09585,
+          "dists": 0.09067
+        },
+        "standard": {
+          "count": 70,
+          "psnr": 33.556,
+          "ssim": 0.9632,
+          "lpips": 0.07408,
+          "dists": 0.08318
+        }
+      },
+      "id": "Bicubic",
+      "params": 0,
+      "macs_per_px": 0,
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "3036558.png",
+            "bucket": "cel_flat",
+            "artist": "nilitsu",
+            "psnr": 23.308,
+            "ssim": 0.88889,
+            "lpips": 0.18272,
+            "dists": 0.11013
+          },
+          {
+            "file": "5511162.png",
+            "bucket": "cel_flat",
+            "artist": "skykain",
+            "psnr": 24.313,
+            "ssim": 0.93245,
+            "lpips": 0.16912,
+            "dists": 0.12413
+          },
+          {
+            "file": "5156229.png",
+            "bucket": "cel_flat",
+            "artist": "mil7uka",
+            "psnr": 24.349,
+            "ssim": 0.80415,
+            "lpips": 0.12223,
+            "dists": 0.1091
+          },
+          {
+            "file": "4215675.png",
+            "bucket": "painterly_scenic",
+            "artist": "nihoshi_(bipedal_s)",
+            "psnr": 24.61,
+            "ssim": 0.87577,
+            "lpips": 0.17676,
+            "dists": 0.11251
+          },
+          {
+            "file": "4496835.png",
+            "bucket": "cel_flat",
+            "artist": "urushihara_satoshi",
+            "psnr": 25.773,
+            "ssim": 0.89728,
+            "lpips": 0.16082,
+            "dists": 0.15633
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4433154.png",
+            "bucket": "painterly_scenic",
+            "artist": "saiki_yuzuri",
+            "psnr": 30.092,
+            "ssim": 0.78292,
+            "lpips": 0.19118,
+            "dists": 0.18785
+          },
+          {
+            "file": "4496835.png",
+            "bucket": "cel_flat",
+            "artist": "urushihara_satoshi",
+            "psnr": 25.773,
+            "ssim": 0.89728,
+            "lpips": 0.16082,
+            "dists": 0.15633
+          },
+          {
+            "file": "2390059.png",
+            "bucket": "painterly_scenic",
+            "artist": "viki-vaki",
+            "psnr": 32.214,
+            "ssim": 0.93853,
+            "lpips": 0.13209,
+            "dists": 0.14949
+          },
+          {
+            "file": "7474005.png",
+            "bucket": "painterly_scenic",
+            "artist": "kanpaithighs",
+            "psnr": 33.901,
+            "ssim": 0.83894,
+            "lpips": 0.23973,
+            "dists": 0.14901
+          },
+          {
+            "file": "7669174.png",
+            "bucket": "painterly_scenic",
+            "artist": "oysterfried",
+            "psnr": 37.298,
+            "ssim": 0.96052,
+            "lpips": 0.07006,
+            "dists": 0.14334
+          }
+        ]
+      }
+    },
+    {
+      "area_psnr": 32.96239080663224,
+      "area_ssim": 0.9529344465051378,
+      "area_lpips": 0.09170458990903128,
+      "area_dists": 0.08242998123168946,
+      "bicubic_psnr": 32.92600126391216,
+      "bicubic_ssim": 0.950384248154504,
+      "bicubic_lpips": 0.09159459840240224,
+      "bicubic_dists": 0.07974956234296163,
+      "lanczos4_psnr": 32.37261514053187,
+      "lanczos4_ssim": 0.9452195298104059,
+      "lanczos4_lpips": 0.10140154850447462,
+      "lanczos4_dists": 0.0876888686702365,
+      "mean_psnr": 32.75366907035876,
+      "mean_ssim": 0.949512741490016,
+      "mean_lpips": 0.0949002456053027,
+      "mean_dists": 0.08328947074829586,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 70,
+          "psnr": 31.757,
+          "ssim": 0.9437,
+          "lpips": 0.10146,
+          "dists": 0.08153
+        },
+        "painterly_scenic": {
+          "count": 70,
+          "psnr": 32.906,
+          "ssim": 0.94466,
+          "lpips": 0.10374,
+          "dists": 0.08784
+        },
+        "standard": {
+          "count": 70,
+          "psnr": 33.597,
+          "ssim": 0.96018,
+          "lpips": 0.07949,
+          "dists": 0.0805
+        }
+      },
+      "id": "Lanczos4",
+      "params": 0,
+      "macs_per_px": 0,
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "3036558.png",
+            "bucket": "cel_flat",
+            "artist": "nilitsu",
+            "psnr": 23.183,
+            "ssim": 0.87802,
+            "lpips": 0.19903,
+            "dists": 0.09488
+          },
+          {
+            "file": "5156229.png",
+            "bucket": "cel_flat",
+            "artist": "mil7uka",
+            "psnr": 24.217,
+            "ssim": 0.7979,
+            "lpips": 0.12819,
+            "dists": 0.10502
+          },
+          {
+            "file": "5511162.png",
+            "bucket": "cel_flat",
+            "artist": "skykain",
+            "psnr": 24.248,
+            "ssim": 0.91865,
+            "lpips": 0.18468,
+            "dists": 0.13064
+          },
+          {
+            "file": "4215675.png",
+            "bucket": "painterly_scenic",
+            "artist": "nihoshi_(bipedal_s)",
+            "psnr": 24.55,
+            "ssim": 0.86985,
+            "lpips": 0.19875,
+            "dists": 0.10501
+          },
+          {
+            "file": "4496835.png",
+            "bucket": "cel_flat",
+            "artist": "urushihara_satoshi",
+            "psnr": 25.727,
+            "ssim": 0.89106,
+            "lpips": 0.16756,
+            "dists": 0.1454
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4433154.png",
+            "bucket": "painterly_scenic",
+            "artist": "saiki_yuzuri",
+            "psnr": 29.994,
+            "ssim": 0.77429,
+            "lpips": 0.19878,
+            "dists": 0.18731
+          },
+          {
+            "file": "7474005.png",
+            "bucket": "painterly_scenic",
+            "artist": "kanpaithighs",
+            "psnr": 33.752,
+            "ssim": 0.83135,
+            "lpips": 0.25075,
+            "dists": 0.14586
+          },
+          {
+            "file": "4496835.png",
+            "bucket": "cel_flat",
+            "artist": "urushihara_satoshi",
+            "psnr": 25.727,
+            "ssim": 0.89106,
+            "lpips": 0.16756,
+            "dists": 0.1454
+          },
+          {
+            "file": "2390059.png",
+            "bucket": "painterly_scenic",
+            "artist": "viki-vaki",
+            "psnr": 32.132,
+            "ssim": 0.93576,
+            "lpips": 0.15363,
+            "dists": 0.1421
+          },
+          {
+            "file": "7669174.png",
+            "bucket": "painterly_scenic",
+            "artist": "oysterfried",
+            "psnr": 37.308,
+            "ssim": 0.95819,
+            "lpips": 0.0747,
+            "dists": 0.13897
+          }
+        ]
+      }
+    },
+    {
+      "area_psnr": 35.99639769366069,
+      "area_ssim": 0.9675831113542829,
+      "area_lpips": 0.029139370092057755,
+      "area_dists": 0.037445878982543944,
+      "bicubic_psnr": 35.04804874864889,
+      "bicubic_ssim": 0.9648853123188019,
+      "bicubic_lpips": 0.027793169709011203,
+      "bicubic_dists": 0.03417657954352243,
+      "lanczos4_psnr": 34.462116572148844,
+      "lanczos4_ssim": 0.9610122680664063,
+      "lanczos4_lpips": 0.030859721139339463,
+      "lanczos4_dists": 0.03849058349927267,
+      "mean_psnr": 35.168854338152805,
+      "mean_ssim": 0.9644935639131637,
+      "mean_lpips": 0.029264086980136144,
+      "mean_dists": 0.03670434734177968,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 70,
+          "psnr": 33.899,
+          "ssim": 0.96075,
+          "lpips": 0.03111,
+          "dists": 0.03774
+        },
+        "painterly_scenic": {
+          "count": 70,
+          "psnr": 35.164,
+          "ssim": 0.95924,
+          "lpips": 0.03436,
+          "dists": 0.04171
+        },
+        "standard": {
+          "count": 70,
+          "psnr": 36.444,
+          "ssim": 0.97349,
+          "lpips": 0.02232,
+          "dists": 0.03067
+        }
+      },
+      "id": "ArtCNN_C3F8_Clean",
+      "arch": "C3F8",
+      "scale": 2,
+      "skip_mode": "catmull_rom",
+      "params": 3460,
+      "macs_per_px": 3384,
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "5156229.png",
+            "bucket": "cel_flat",
+            "artist": "mil7uka",
+            "psnr": 24.565,
+            "ssim": 0.80894,
+            "lpips": 0.07224,
+            "dists": 0.07786
+          },
+          {
+            "file": "4215675.png",
+            "bucket": "painterly_scenic",
+            "artist": "nihoshi_(bipedal_s)",
+            "psnr": 25.957,
+            "ssim": 0.90658,
+            "lpips": 0.07234,
+            "dists": 0.05614
+          },
+          {
+            "file": "3036558.png",
+            "bucket": "cel_flat",
+            "artist": "nilitsu",
+            "psnr": 26.21,
+            "ssim": 0.93668,
+            "lpips": 0.05197,
+            "dists": 0.0522
+          },
+          {
+            "file": "5128861.png",
+            "bucket": "painterly_scenic",
+            "artist": "waisshu_(sougyokyuu)",
+            "psnr": 27.73,
+            "ssim": 0.91353,
+            "lpips": 0.0687,
+            "dists": 0.06462
+          },
+          {
+            "file": "1681593.png",
+            "bucket": "painterly_scenic",
+            "artist": "kusakanmuri",
+            "psnr": 27.991,
+            "ssim": 0.90412,
+            "lpips": 0.05109,
+            "dists": 0.06771
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4433154.png",
+            "bucket": "painterly_scenic",
+            "artist": "saiki_yuzuri",
+            "psnr": 30.2,
+            "ssim": 0.78648,
+            "lpips": 0.12407,
+            "dists": 0.1715
+          },
+          {
+            "file": "5497892.png",
+            "bucket": "cel_flat",
+            "artist": "kenta_tanaka",
+            "psnr": 28.54,
+            "ssim": 0.82618,
+            "lpips": 0.13914,
+            "dists": 0.16888
+          },
+          {
+            "file": "7474005.png",
+            "bucket": "painterly_scenic",
+            "artist": "kanpaithighs",
+            "psnr": 33.799,
+            "ssim": 0.8371,
+            "lpips": 0.16263,
+            "dists": 0.14566
+          },
+          {
+            "file": "6414889.png",
+            "bucket": "standard",
+            "artist": "o_(crazyoton46)",
+            "psnr": 30.388,
+            "ssim": 0.83954,
+            "lpips": 0.08856,
+            "dists": 0.13264
+          },
+          {
+            "file": "5540814.png",
+            "bucket": "standard",
+            "artist": "totechito_tec",
+            "psnr": 29.354,
+            "ssim": 0.84082,
+            "lpips": 0.1243,
+            "dists": 0.13191
+          }
+        ]
+      },
+      "pareto_optimal": true
+    },
+    {
+      "area_psnr": 37.35116111775302,
+      "area_ssim": 0.9723073513734908,
+      "area_lpips": 0.020366663189183565,
+      "area_dists": 0.028178865285146803,
+      "bicubic_psnr": 35.94738045659216,
+      "bicubic_ssim": 0.9687250211125329,
+      "bicubic_lpips": 0.023663783369452827,
+      "bicubic_dists": 0.028593359390894572,
+      "lanczos4_psnr": 35.5309364419584,
+      "lanczos4_ssim": 0.9654767405419122,
+      "lanczos4_lpips": 0.02496102823587578,
+      "lanczos4_dists": 0.028772060360227312,
+      "mean_psnr": 36.27649267210119,
+      "mean_ssim": 0.9688363710093121,
+      "mean_lpips": 0.022997158264837392,
+      "mean_dists": 0.028514761678756228,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 70,
+          "psnr": 34.901,
+          "ssim": 0.96567,
+          "lpips": 0.02468,
+          "dists": 0.02907
+        },
+        "painterly_scenic": {
+          "count": 70,
+          "psnr": 36.275,
+          "ssim": 0.96392,
+          "lpips": 0.02639,
+          "dists": 0.03239
+        },
+        "standard": {
+          "count": 70,
+          "psnr": 37.654,
+          "ssim": 0.97692,
+          "lpips": 0.01792,
+          "dists": 0.02409
+        }
+      },
+      "id": "ArtCNN_C4F32_Clean",
+      "arch": "C4F32",
+      "scale": 2,
+      "skip_mode": "bilinear",
+      "params": 50732,
+      "macs_per_px": 50400,
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "5156229.png",
+            "bucket": "cel_flat",
+            "artist": "mil7uka",
+            "psnr": 24.88,
+            "ssim": 0.82044,
+            "lpips": 0.06554,
+            "dists": 0.07019
+          },
+          {
+            "file": "4215675.png",
+            "bucket": "painterly_scenic",
+            "artist": "nihoshi_(bipedal_s)",
+            "psnr": 26.967,
+            "ssim": 0.92038,
+            "lpips": 0.05259,
+            "dists": 0.03685
+          },
+          {
+            "file": "3036558.png",
+            "bucket": "cel_flat",
+            "artist": "nilitsu",
+            "psnr": 27.606,
+            "ssim": 0.94731,
+            "lpips": 0.03526,
+            "dists": 0.03961
+          },
+          {
+            "file": "5128861.png",
+            "bucket": "painterly_scenic",
+            "artist": "waisshu_(sougyokyuu)",
+            "psnr": 28.37,
+            "ssim": 0.92414,
+            "lpips": 0.0506,
+            "dists": 0.04859
+          },
+          {
+            "file": "5497892.png",
+            "bucket": "cel_flat",
+            "artist": "kenta_tanaka",
+            "psnr": 28.654,
+            "ssim": 0.83134,
+            "lpips": 0.11134,
+            "dists": 0.14108
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4433154.png",
+            "bucket": "painterly_scenic",
+            "artist": "saiki_yuzuri",
+            "psnr": 30.345,
+            "ssim": 0.79289,
+            "lpips": 0.09879,
+            "dists": 0.16104
+          },
+          {
+            "file": "5497892.png",
+            "bucket": "cel_flat",
+            "artist": "kenta_tanaka",
+            "psnr": 28.654,
+            "ssim": 0.83134,
+            "lpips": 0.11134,
+            "dists": 0.14108
+          },
+          {
+            "file": "7474005.png",
+            "bucket": "painterly_scenic",
+            "artist": "kanpaithighs",
+            "psnr": 34.029,
+            "ssim": 0.84201,
+            "lpips": 0.11946,
+            "dists": 0.12046
+          },
+          {
+            "file": "6414889.png",
+            "bucket": "standard",
+            "artist": "o_(crazyoton46)",
+            "psnr": 30.961,
+            "ssim": 0.84755,
+            "lpips": 0.07003,
+            "dists": 0.11186
+          },
+          {
+            "file": "7378672.png",
+            "bucket": "standard",
+            "artist": "ultragruntyy",
+            "psnr": 29.763,
+            "ssim": 0.82419,
+            "lpips": 0.0663,
+            "dists": 0.10982
+          }
+        ]
+      },
+      "pareto_optimal": true
+    },
+    {
+      "area_psnr": 37.9055244372739,
+      "area_ssim": 0.9735759536425272,
+      "area_lpips": 0.01725746690894344,
+      "area_dists": 0.023135629154386973,
+      "bicubic_psnr": 36.64558979321026,
+      "bicubic_ssim": 0.970879100050245,
+      "bicubic_lpips": 0.019638033857613448,
+      "bicubic_dists": 0.022117833012626285,
+      "lanczos4_psnr": 36.62708336656171,
+      "lanczos4_ssim": 0.9688608811015175,
+      "lanczos4_lpips": 0.019424907064863613,
+      "lanczos4_dists": 0.020991459063121252,
+      "mean_psnr": 37.059399199015296,
+      "mean_ssim": 0.9711053115980967,
+      "mean_lpips": 0.018773469277140166,
+      "mean_dists": 0.022081640410044834,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 70,
+          "psnr": 35.634,
+          "ssim": 0.96827,
+          "lpips": 0.02069,
+          "dists": 0.02264
+        },
+        "painterly_scenic": {
+          "count": 70,
+          "psnr": 37.03,
+          "ssim": 0.96626,
+          "lpips": 0.02159,
+          "dists": 0.02497
+        },
+        "standard": {
+          "count": 70,
+          "psnr": 38.514,
+          "ssim": 0.97878,
+          "lpips": 0.01404,
+          "dists": 0.01863
+        }
+      },
+      "id": "ArtCNN_R6F48_Clean",
+      "arch": "R6F48",
+      "scale": 2,
+      "skip_mode": "bilinear",
+      "params": 277020,
+      "macs_per_px": 276048,
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "5156229.png",
+            "bucket": "cel_flat",
+            "artist": "mil7uka",
+            "psnr": 25.166,
+            "ssim": 0.82454,
+            "lpips": 0.05769,
+            "dists": 0.06147
+          },
+          {
+            "file": "4215675.png",
+            "bucket": "painterly_scenic",
+            "artist": "nihoshi_(bipedal_s)",
+            "psnr": 27.597,
+            "ssim": 0.9264,
+            "lpips": 0.04422,
+            "dists": 0.02949
+          },
+          {
+            "file": "3036558.png",
+            "bucket": "cel_flat",
+            "artist": "nilitsu",
+            "psnr": 28.347,
+            "ssim": 0.95265,
+            "lpips": 0.02879,
+            "dists": 0.0328
+          },
+          {
+            "file": "5128861.png",
+            "bucket": "painterly_scenic",
+            "artist": "waisshu_(sougyokyuu)",
+            "psnr": 28.829,
+            "ssim": 0.92939,
+            "lpips": 0.04492,
+            "dists": 0.03557
+          },
+          {
+            "file": "5497892.png",
+            "bucket": "cel_flat",
+            "artist": "kenta_tanaka",
+            "psnr": 28.886,
+            "ssim": 0.83307,
+            "lpips": 0.08146,
+            "dists": 0.09562
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4433154.png",
+            "bucket": "painterly_scenic",
+            "artist": "saiki_yuzuri",
+            "psnr": 30.862,
+            "ssim": 0.79892,
+            "lpips": 0.06695,
+            "dists": 0.12814
+          },
+          {
+            "file": "5497892.png",
+            "bucket": "cel_flat",
+            "artist": "kenta_tanaka",
+            "psnr": 28.886,
+            "ssim": 0.83307,
+            "lpips": 0.08146,
+            "dists": 0.09562
+          },
+          {
+            "file": "7474005.png",
+            "bucket": "painterly_scenic",
+            "artist": "kanpaithighs",
+            "psnr": 34.37,
+            "ssim": 0.84791,
+            "lpips": 0.06957,
+            "dists": 0.08456
+          },
+          {
+            "file": "7378672.png",
+            "bucket": "standard",
+            "artist": "ultragruntyy",
+            "psnr": 30.176,
+            "ssim": 0.82944,
+            "lpips": 0.04282,
+            "dists": 0.0787
+          },
+          {
+            "file": "6414889.png",
+            "bucket": "standard",
+            "artist": "o_(crazyoton46)",
+            "psnr": 31.402,
+            "ssim": 0.85208,
+            "lpips": 0.0447,
+            "dists": 0.078
+          }
+        ]
+      },
+      "pareto_optimal": true
+    }
+  ],
+  "baseline_models": {
+    "ArtCNN_C3F8_Clean": {
+      "area_psnr": 35.68823924135707,
+      "area_ssim": 0.9663732744398571,
+      "area_lpips": 0.023401415052025445,
+      "area_dists": 0.031224159399668376,
+      "bicubic_psnr": 33.619873394159576,
+      "bicubic_ssim": 0.9574931794688815,
+      "bicubic_lpips": 0.03800565448722669,
+      "bicubic_dists": 0.03953642674854824,
+      "lanczos4_psnr": 32.90316465963435,
+      "lanczos4_ssim": 0.9515028099219004,
+      "lanczos4_lpips": 0.048643515622686775,
+      "lanczos4_dists": 0.049977655921663554,
+      "mean_psnr": 34.070425765050324,
+      "mean_ssim": 0.9584564212768796,
+      "mean_lpips": 0.03668352838731297,
+      "mean_dists": 0.04024608068996006,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 70,
+          "psnr": 32.863,
+          "ssim": 0.95374,
+          "lpips": 0.0391,
+          "dists": 0.041
+        },
+        "painterly_scenic": {
+          "count": 70,
+          "psnr": 34.127,
+          "ssim": 0.95272,
+          "lpips": 0.04184,
+          "dists": 0.04456
+        },
+        "standard": {
+          "count": 70,
+          "psnr": 35.221,
+          "ssim": 0.96891,
+          "lpips": 0.02911,
+          "dists": 0.03518
+        }
+      },
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "5156229.png",
+            "bucket": "cel_flat",
+            "artist": "mil7uka",
+            "psnr": 24.128,
+            "ssim": 0.79164,
+            "lpips": 0.06843,
+            "dists": 0.06613
+          },
+          {
+            "file": "4215675.png",
+            "bucket": "painterly_scenic",
+            "artist": "nihoshi_(bipedal_s)",
+            "psnr": 25.067,
+            "ssim": 0.89374,
+            "lpips": 0.09379,
+            "dists": 0.06668
+          },
+          {
+            "file": "3036558.png",
+            "bucket": "cel_flat",
+            "artist": "nilitsu",
+            "psnr": 25.3,
+            "ssim": 0.9242,
+            "lpips": 0.08034,
+            "dists": 0.05739
+          },
+          {
+            "file": "5128861.png",
+            "bucket": "painterly_scenic",
+            "artist": "waisshu_(sougyokyuu)",
+            "psnr": 26.933,
+            "ssim": 0.90158,
+            "lpips": 0.07643,
+            "dists": 0.06416
+          },
+          {
+            "file": "4496835.png",
+            "bucket": "cel_flat",
+            "artist": "urushihara_satoshi",
+            "psnr": 27.117,
+            "ssim": 0.90915,
+            "lpips": 0.06829,
+            "dists": 0.08338
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4433154.png",
+            "bucket": "painterly_scenic",
+            "artist": "saiki_yuzuri",
+            "psnr": 29.679,
+            "ssim": 0.77299,
+            "lpips": 0.10969,
+            "dists": 0.16452
+          },
+          {
+            "file": "5497892.png",
+            "bucket": "cel_flat",
+            "artist": "kenta_tanaka",
+            "psnr": 27.916,
+            "ssim": 0.81247,
+            "lpips": 0.13283,
+            "dists": 0.12054
+          },
+          {
+            "file": "7474005.png",
+            "bucket": "painterly_scenic",
+            "artist": "kanpaithighs",
+            "psnr": 33.186,
+            "ssim": 0.82049,
+            "lpips": 0.14537,
+            "dists": 0.11329
+          },
+          {
+            "file": "7378672.png",
+            "bucket": "standard",
+            "artist": "ultragruntyy",
+            "psnr": 28.703,
+            "ssim": 0.80292,
+            "lpips": 0.07709,
+            "dists": 0.10384
+          },
+          {
+            "file": "6414889.png",
+            "bucket": "standard",
+            "artist": "o_(crazyoton46)",
+            "psnr": 29.777,
+            "ssim": 0.82889,
+            "lpips": 0.07978,
+            "dists": 0.09903
+          }
+        ]
+      }
+    },
+    "ArtCNN_C4F16_Clean": {
+      "area_psnr": 36.38886964335864,
+      "area_ssim": 0.9688834479876927,
+      "area_lpips": 0.020818808336653526,
+      "area_dists": 0.026501307317188808,
+      "bicubic_psnr": 33.827636224180566,
+      "bicubic_ssim": 0.9585835970583416,
+      "bicubic_lpips": 0.03712851312898454,
+      "bicubic_dists": 0.03631380143619719,
+      "lanczos4_psnr": 33.07306313675136,
+      "lanczos4_ssim": 0.9523454441910698,
+      "lanczos4_lpips": 0.04637524348550609,
+      "lanczos4_dists": 0.04468346947715396,
+      "mean_psnr": 34.42985633476352,
+      "mean_ssim": 0.959937496412368,
+      "mean_lpips": 0.03477418831704805,
+      "mean_dists": 0.03583285941017999,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 70,
+          "psnr": 33.216,
+          "ssim": 0.95564,
+          "lpips": 0.03663,
+          "dists": 0.03616
+        },
+        "painterly_scenic": {
+          "count": 70,
+          "psnr": 34.466,
+          "ssim": 0.95438,
+          "lpips": 0.04018,
+          "dists": 0.04056
+        },
+        "standard": {
+          "count": 70,
+          "psnr": 35.607,
+          "ssim": 0.9698,
+          "lpips": 0.02751,
+          "dists": 0.03078
+        }
+      },
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "5156229.png",
+            "bucket": "cel_flat",
+            "artist": "mil7uka",
+            "psnr": 24.315,
+            "ssim": 0.79899,
+            "lpips": 0.06857,
+            "dists": 0.06477
+          },
+          {
+            "file": "4215675.png",
+            "bucket": "painterly_scenic",
+            "artist": "nihoshi_(bipedal_s)",
+            "psnr": 25.558,
+            "ssim": 0.90124,
+            "lpips": 0.07976,
+            "dists": 0.05473
+          },
+          {
+            "file": "3036558.png",
+            "bucket": "cel_flat",
+            "artist": "nilitsu",
+            "psnr": 25.979,
+            "ssim": 0.93133,
+            "lpips": 0.06451,
+            "dists": 0.04642
+          },
+          {
+            "file": "5128861.png",
+            "bucket": "painterly_scenic",
+            "artist": "waisshu_(sougyokyuu)",
+            "psnr": 27.195,
+            "ssim": 0.90635,
+            "lpips": 0.07027,
+            "dists": 0.05992
+          },
+          {
+            "file": "1681593.png",
+            "bucket": "painterly_scenic",
+            "artist": "kusakanmuri",
+            "psnr": 27.556,
+            "ssim": 0.89748,
+            "lpips": 0.05468,
+            "dists": 0.05818
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4433154.png",
+            "bucket": "painterly_scenic",
+            "artist": "saiki_yuzuri",
+            "psnr": 29.962,
+            "ssim": 0.78076,
+            "lpips": 0.11632,
+            "dists": 0.16401
+          },
+          {
+            "file": "5497892.png",
+            "bucket": "cel_flat",
+            "artist": "kenta_tanaka",
+            "psnr": 27.929,
+            "ssim": 0.81102,
+            "lpips": 0.14135,
+            "dists": 0.13047
+          },
+          {
+            "file": "7474005.png",
+            "bucket": "painterly_scenic",
+            "artist": "kanpaithighs",
+            "psnr": 33.148,
+            "ssim": 0.81851,
+            "lpips": 0.1597,
+            "dists": 0.11372
+          },
+          {
+            "file": "423706.png",
+            "bucket": "painterly_scenic",
+            "artist": "yatsude",
+            "psnr": 31.66,
+            "ssim": 0.84952,
+            "lpips": 0.11951,
+            "dists": 0.10275
+          },
+          {
+            "file": "6414889.png",
+            "bucket": "standard",
+            "artist": "o_(crazyoton46)",
+            "psnr": 29.884,
+            "ssim": 0.82882,
+            "lpips": 0.0844,
+            "dists": 0.10177
+          }
+        ]
+      }
+    },
+    "ArtCNN_C4F32_Clean": {
+      "area_psnr": 37.088644651222445,
+      "area_ssim": 0.9713158777781895,
+      "area_lpips": 0.019069098992761047,
+      "area_dists": 0.022805605048225038,
+      "bicubic_psnr": 34.01333725384204,
+      "bicubic_ssim": 0.9603313664595287,
+      "bicubic_lpips": 0.0365238350239538,
+      "bicubic_dists": 0.0336949850831713,
+      "lanczos4_psnr": 33.25084415921305,
+      "lanczos4_ssim": 0.9539800013814653,
+      "lanczos4_lpips": 0.04504638977703594,
+      "lanczos4_dists": 0.040195961793263756,
+      "mean_psnr": 34.78427535475918,
+      "mean_ssim": 0.9618757485397279,
+      "mean_lpips": 0.033546441264583594,
+      "mean_dists": 0.0322321839748867,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 70,
+          "psnr": 33.562,
+          "ssim": 0.95797,
+          "lpips": 0.0354,
+          "dists": 0.03232
+        },
+        "painterly_scenic": {
+          "count": 70,
+          "psnr": 34.815,
+          "ssim": 0.95639,
+          "lpips": 0.03873,
+          "dists": 0.03667
+        },
+        "standard": {
+          "count": 70,
+          "psnr": 35.976,
+          "ssim": 0.97127,
+          "lpips": 0.0265,
+          "dists": 0.02771
+        }
+      },
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "5156229.png",
+            "bucket": "cel_flat",
+            "artist": "mil7uka",
+            "psnr": 24.384,
+            "ssim": 0.8068,
+            "lpips": 0.06876,
+            "dists": 0.06254
+          },
+          {
+            "file": "4215675.png",
+            "bucket": "painterly_scenic",
+            "artist": "nihoshi_(bipedal_s)",
+            "psnr": 25.828,
+            "ssim": 0.90525,
+            "lpips": 0.0748,
+            "dists": 0.04781
+          },
+          {
+            "file": "3036558.png",
+            "bucket": "cel_flat",
+            "artist": "nilitsu",
+            "psnr": 26.438,
+            "ssim": 0.93514,
+            "lpips": 0.05573,
+            "dists": 0.04007
+          },
+          {
+            "file": "5128861.png",
+            "bucket": "painterly_scenic",
+            "artist": "waisshu_(sougyokyuu)",
+            "psnr": 27.294,
+            "ssim": 0.90955,
+            "lpips": 0.06728,
+            "dists": 0.05369
+          },
+          {
+            "file": "5497892.png",
+            "bucket": "cel_flat",
+            "artist": "kenta_tanaka",
+            "psnr": 27.884,
+            "ssim": 0.81055,
+            "lpips": 0.1495,
+            "dists": 0.11795
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4433154.png",
+            "bucket": "painterly_scenic",
+            "artist": "saiki_yuzuri",
+            "psnr": 29.991,
+            "ssim": 0.78121,
+            "lpips": 0.11356,
+            "dists": 0.15817
+          },
+          {
+            "file": "5497892.png",
+            "bucket": "cel_flat",
+            "artist": "kenta_tanaka",
+            "psnr": 27.884,
+            "ssim": 0.81055,
+            "lpips": 0.1495,
+            "dists": 0.11795
+          },
+          {
+            "file": "7474005.png",
+            "bucket": "painterly_scenic",
+            "artist": "kanpaithighs",
+            "psnr": 33.192,
+            "ssim": 0.81779,
+            "lpips": 0.16092,
+            "dists": 0.10168
+          },
+          {
+            "file": "423706.png",
+            "bucket": "painterly_scenic",
+            "artist": "yatsude",
+            "psnr": 31.648,
+            "ssim": 0.85147,
+            "lpips": 0.12242,
+            "dists": 0.09397
+          },
+          {
+            "file": "6414889.png",
+            "bucket": "standard",
+            "artist": "o_(crazyoton46)",
+            "psnr": 30.066,
+            "ssim": 0.83005,
+            "lpips": 0.0858,
+            "dists": 0.09388
+          }
+        ]
+      }
+    },
+    "ArtCNN_R6F48_Clean": {
+      "area_psnr": 37.921843249587106,
+      "area_ssim": 0.9734161919071561,
+      "area_lpips": 0.016936746431470272,
+      "area_dists": 0.018317893289384386,
+      "bicubic_psnr": 34.28828940427625,
+      "bicubic_ssim": 0.9619254140626816,
+      "bicubic_lpips": 0.03416551800356025,
+      "bicubic_dists": 0.030542258137748354,
+      "lanczos4_psnr": 33.54234827342093,
+      "lanczos4_ssim": 0.9556187839735122,
+      "lanczos4_lpips": 0.04114028486378846,
+      "lanczos4_dists": 0.03477119604746501,
+      "mean_psnr": 35.25082697576143,
+      "mean_ssim": 0.9636534633144499,
+      "mean_lpips": 0.03074751643293966,
+      "mean_dists": 0.027877115824865916,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 70,
+          "psnr": 33.982,
+          "ssim": 0.95998,
+          "lpips": 0.03254,
+          "dists": 0.02789
+        },
+        "painterly_scenic": {
+          "count": 70,
+          "psnr": 35.262,
+          "ssim": 0.9582,
+          "lpips": 0.03567,
+          "dists": 0.03139
+        },
+        "standard": {
+          "count": 70,
+          "psnr": 36.508,
+          "ssim": 0.97278,
+          "lpips": 0.02403,
+          "dists": 0.02436
+        }
+      },
+      "worst_frames": {
+        "lowest_psnr": [
+          {
+            "file": "5156229.png",
+            "bucket": "cel_flat",
+            "artist": "mil7uka",
+            "psnr": 24.522,
+            "ssim": 0.81048,
+            "lpips": 0.06566,
+            "dists": 0.05837
+          },
+          {
+            "file": "4215675.png",
+            "bucket": "painterly_scenic",
+            "artist": "nihoshi_(bipedal_s)",
+            "psnr": 26.181,
+            "ssim": 0.91022,
+            "lpips": 0.06523,
+            "dists": 0.03882
+          },
+          {
+            "file": "3036558.png",
+            "bucket": "cel_flat",
+            "artist": "nilitsu",
+            "psnr": 27.115,
+            "ssim": 0.93764,
+            "lpips": 0.04443,
+            "dists": 0.03396
+          },
+          {
+            "file": "5128861.png",
+            "bucket": "painterly_scenic",
+            "artist": "waisshu_(sougyokyuu)",
+            "psnr": 27.52,
+            "ssim": 0.91321,
+            "lpips": 0.06207,
+            "dists": 0.0459
+          },
+          {
+            "file": "5497892.png",
+            "bucket": "cel_flat",
+            "artist": "kenta_tanaka",
+            "psnr": 28.017,
+            "ssim": 0.81395,
+            "lpips": 0.14754,
+            "dists": 0.07884
+          }
+        ],
+        "highest_dists": [
+          {
+            "file": "4433154.png",
+            "bucket": "painterly_scenic",
+            "artist": "saiki_yuzuri",
+            "psnr": 30.183,
+            "ssim": 0.78241,
+            "lpips": 0.10899,
+            "dists": 0.14072
+          },
+          {
+            "file": "5497892.png",
+            "bucket": "cel_flat",
+            "artist": "kenta_tanaka",
+            "psnr": 28.017,
+            "ssim": 0.81395,
+            "lpips": 0.14754,
+            "dists": 0.07884
+          },
+          {
+            "file": "423706.png",
+            "bucket": "painterly_scenic",
+            "artist": "yatsude",
+            "psnr": 31.734,
+            "ssim": 0.85461,
+            "lpips": 0.12681,
+            "dists": 0.0774
+          },
+          {
+            "file": "7474005.png",
+            "bucket": "painterly_scenic",
+            "artist": "kanpaithighs",
+            "psnr": 33.299,
+            "ssim": 0.81817,
+            "lpips": 0.15441,
+            "dists": 0.07539
+          },
+          {
+            "file": "7378672.png",
+            "bucket": "standard",
+            "artist": "ultragruntyy",
+            "psnr": 29.043,
+            "ssim": 0.807,
+            "lpips": 0.08362,
+            "dists": 0.07305
+          }
+        ]
+      }
+    }
+  },
+  "paired_vs_baseline": {
+    "ArtCNN_C3F8_Clean": {
+      "psnr": {
+        "mean_delta": 1.09843,
+        "ci95_lo": 1.05158,
+        "ci95_hi": 1.15013,
+        "p_value": 0.0005,
+        "n_clusters": 210,
+        "n_frames": 210
+      },
+      "ssim": {
+        "mean_delta": 0.00604,
+        "ci95_lo": 0.00559,
+        "ci95_hi": 0.0065,
+        "p_value": 0.0005,
+        "n_clusters": 210,
+        "n_frames": 210
+      },
+      "lpips": {
+        "mean_delta": -0.00742,
+        "ci95_lo": -0.00837,
+        "ci95_hi": -0.00647,
+        "p_value": 0.0005,
+        "n_clusters": 210,
+        "n_frames": 210
+      },
+      "dists": {
+        "mean_delta": -0.00354,
+        "ci95_lo": -0.0051,
+        "ci95_hi": -0.00204,
+        "p_value": 0.0005,
+        "n_clusters": 210,
+        "n_frames": 210
+      },
+      "per_bucket": {
+        "cel_flat": {
+          "psnr": {
+            "mean_delta": 1.03548,
+            "ci95_lo": 0.95881,
+            "ci95_hi": 1.11482,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "ssim": {
+            "mean_delta": 0.00701,
+            "ci95_lo": 0.0061,
+            "ci95_hi": 0.00792,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "lpips": {
+            "mean_delta": -0.00799,
+            "ci95_lo": -0.00976,
+            "ci95_hi": -0.00628,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "dists": {
+            "mean_delta": -0.00326,
+            "ci95_lo": -0.00617,
+            "ci95_hi": -0.00032,
+            "p_value": 0.041479,
+            "n_clusters": 70,
+            "n_frames": 70
+          }
+        },
+        "painterly_scenic": {
+          "psnr": {
+            "mean_delta": 1.03715,
+            "ci95_lo": 0.96475,
+            "ci95_hi": 1.10946,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "ssim": {
+            "mean_delta": 0.00652,
+            "ci95_lo": 0.00575,
+            "ci95_hi": 0.00731,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "lpips": {
+            "mean_delta": -0.00748,
+            "ci95_lo": -0.00918,
+            "ci95_hi": -0.0057,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "dists": {
+            "mean_delta": -0.00286,
+            "ci95_lo": -0.00524,
+            "ci95_hi": -0.00037,
+            "p_value": 0.030985,
+            "n_clusters": 70,
+            "n_frames": 70
+          }
+        },
+        "standard": {
+          "psnr": {
+            "mean_delta": 1.22266,
+            "ci95_lo": 1.13334,
+            "ci95_hi": 1.30751,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "ssim": {
+            "mean_delta": 0.00458,
+            "ci95_lo": 0.00398,
+            "ci95_hi": 0.00518,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "lpips": {
+            "mean_delta": -0.00679,
+            "ci95_lo": -0.00804,
+            "ci95_hi": -0.00549,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "dists": {
+            "mean_delta": -0.00451,
+            "ci95_lo": -0.00699,
+            "ci95_hi": -0.00177,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          }
+        }
+      }
+    },
+    "ArtCNN_C4F32_Clean": {
+      "psnr": {
+        "mean_delta": 1.49222,
+        "ci95_lo": 1.41186,
+        "ci95_hi": 1.57825,
+        "p_value": 0.0005,
+        "n_clusters": 210,
+        "n_frames": 210
+      },
+      "ssim": {
+        "mean_delta": 0.00696,
+        "ci95_lo": 0.00636,
+        "ci95_hi": 0.00758,
+        "p_value": 0.0005,
+        "n_clusters": 210,
+        "n_frames": 210
+      },
+      "lpips": {
+        "mean_delta": -0.01055,
+        "ci95_lo": -0.01155,
+        "ci95_hi": -0.00956,
+        "p_value": 0.0005,
+        "n_clusters": 210,
+        "n_frames": 210
+      },
+      "dists": {
+        "mean_delta": -0.00372,
+        "ci95_lo": -0.00479,
+        "ci95_hi": -0.00267,
+        "p_value": 0.0005,
+        "n_clusters": 210,
+        "n_frames": 210
+      },
+      "per_bucket": {
+        "cel_flat": {
+          "psnr": {
+            "mean_delta": 1.33875,
+            "ci95_lo": 1.20975,
+            "ci95_hi": 1.4785,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "ssim": {
+            "mean_delta": 0.0077,
+            "ci95_lo": 0.00659,
+            "ci95_hi": 0.00884,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "lpips": {
+            "mean_delta": -0.01072,
+            "ci95_lo": -0.01262,
+            "ci95_hi": -0.00898,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "dists": {
+            "mean_delta": -0.00325,
+            "ci95_lo": -0.00511,
+            "ci95_hi": -0.00146,
+            "p_value": 0.001999,
+            "n_clusters": 70,
+            "n_frames": 70
+          }
+        },
+        "painterly_scenic": {
+          "psnr": {
+            "mean_delta": 1.46037,
+            "ci95_lo": 1.33613,
+            "ci95_hi": 1.58816,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "ssim": {
+            "mean_delta": 0.00753,
+            "ci95_lo": 0.00652,
+            "ci95_hi": 0.00861,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "lpips": {
+            "mean_delta": -0.01235,
+            "ci95_lo": -0.01439,
+            "ci95_hi": -0.01051,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "dists": {
+            "mean_delta": -0.00428,
+            "ci95_lo": -0.00597,
+            "ci95_hi": -0.00248,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          }
+        },
+        "standard": {
+          "psnr": {
+            "mean_delta": 1.67753,
+            "ci95_lo": 1.52665,
+            "ci95_hi": 1.8242,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "ssim": {
+            "mean_delta": 0.00565,
+            "ci95_lo": 0.00467,
+            "ci95_hi": 0.0067,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "lpips": {
+            "mean_delta": -0.00858,
+            "ci95_lo": -0.00985,
+            "ci95_hi": -0.00745,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "dists": {
+            "mean_delta": -0.00362,
+            "ci95_lo": -0.00543,
+            "ci95_hi": -0.00175,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          }
+        }
+      }
+    },
+    "ArtCNN_R6F48_Clean": {
+      "psnr": {
+        "mean_delta": 1.80857,
+        "ci95_lo": 1.72005,
+        "ci95_hi": 1.90417,
+        "p_value": 0.0005,
+        "n_clusters": 210,
+        "n_frames": 210
+      },
+      "ssim": {
+        "mean_delta": 0.00745,
+        "ci95_lo": 0.00676,
+        "ci95_hi": 0.00817,
+        "p_value": 0.0005,
+        "n_clusters": 210,
+        "n_frames": 210
+      },
+      "lpips": {
+        "mean_delta": -0.01197,
+        "ci95_lo": -0.01357,
+        "ci95_hi": -0.01042,
+        "p_value": 0.0005,
+        "n_clusters": 210,
+        "n_frames": 210
+      },
+      "dists": {
+        "mean_delta": -0.0058,
+        "ci95_lo": -0.00654,
+        "ci95_hi": -0.00513,
+        "p_value": 0.0005,
+        "n_clusters": 210,
+        "n_frames": 210
+      },
+      "per_bucket": {
+        "cel_flat": {
+          "psnr": {
+            "mean_delta": 1.65173,
+            "ci95_lo": 1.5079,
+            "ci95_hi": 1.80728,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "ssim": {
+            "mean_delta": 0.00829,
+            "ci95_lo": 0.00711,
+            "ci95_hi": 0.00948,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "lpips": {
+            "mean_delta": -0.01185,
+            "ci95_lo": -0.01473,
+            "ci95_hi": -0.00956,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "dists": {
+            "mean_delta": -0.00524,
+            "ci95_lo": -0.00643,
+            "ci95_hi": -0.00401,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          }
+        },
+        "painterly_scenic": {
+          "psnr": {
+            "mean_delta": 1.76796,
+            "ci95_lo": 1.62129,
+            "ci95_hi": 1.90746,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "ssim": {
+            "mean_delta": 0.00806,
+            "ci95_lo": 0.00686,
+            "ci95_hi": 0.00936,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "lpips": {
+            "mean_delta": -0.01408,
+            "ci95_lo": -0.01775,
+            "ci95_hi": -0.01109,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "dists": {
+            "mean_delta": -0.00642,
+            "ci95_lo": -0.00758,
+            "ci95_hi": -0.00522,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          }
+        },
+        "standard": {
+          "psnr": {
+            "mean_delta": 2.00603,
+            "ci95_lo": 1.84906,
+            "ci95_hi": 2.16007,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "ssim": {
+            "mean_delta": 0.006,
+            "ci95_lo": 0.00486,
+            "ci95_hi": 0.00724,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "lpips": {
+            "mean_delta": -0.00999,
+            "ci95_lo": -0.0124,
+            "ci95_hi": -0.00776,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          },
+          "dists": {
+            "mean_delta": -0.00572,
+            "ci95_lo": -0.00687,
+            "ci95_hi": -0.00443,
+            "p_value": 0.0005,
+            "n_clusters": 70,
+            "n_frames": 70
+          }
+        }
+      }
+    }
+  }
+}
