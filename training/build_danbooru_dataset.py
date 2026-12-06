@@ -209,7 +209,7 @@ def load_candidate_metadata(
     chunks = []
     for rg in range(pf.metadata.num_row_groups):
         t0 = time.time()
-        df = pf.read_row_group(rg, columns=cols).to_pandas()
+        df = pf.read_row_group(rg, columns=cols).to_pandas(ignore_metadata=True)
         df = df[df["file_ext"] == "png"]
         df = df[(df["id"] % 1000).isin(chosen_shards)]
         if df.empty:
