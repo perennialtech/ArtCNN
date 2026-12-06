@@ -1,0 +1,64 @@
+{
+  "source": "deepghs/danbooru2024-sfw",
+  "seed": 42,
+  "num_shards": 80,
+  "min_side": 1024,
+  "max_edge": 2048,
+  "min_score": 10,
+  "max_blockiness": 1.12,
+  "min_hf_ratio": 0.45,
+  "elapsed_sec": 1149.0,
+  "splits": {
+    "holdout": {
+      "count": 121,
+      "unique_artists": 120,
+      "pixiv_fraction": 0.7355,
+      "buckets": {
+        "standard": 50,
+        "cel_flat": 21,
+        "painterly_scenic": 50
+      },
+      "rejections": {
+        "too_small_decoded": 16,
+        "low_chroma": 11,
+        "too_large_bytes": 4,
+        "transparent_alpha": 44,
+        "jpeg_blockiness": 3
+      }
+    },
+    "val": {
+      "count": 48,
+      "unique_artists": 46,
+      "pixiv_fraction": 0.7917,
+      "buckets": {
+        "standard": 20,
+        "cel_flat": 8,
+        "painterly_scenic": 20
+      },
+      "rejections": {
+        "too_small_decoded": 9,
+        "low_chroma": 3,
+        "transparent_alpha": 18
+      }
+    },
+    "train": {
+      "count": 2085,
+      "unique_artists": 1701,
+      "pixiv_fraction": 0.7942,
+      "buckets": {
+        "cel_flat": 285,
+        "standard": 1200,
+        "painterly_scenic": 600
+      },
+      "rejections": {
+        "too_small_decoded": 224,
+        "low_chroma": 149,
+        "transparent_alpha": 589,
+        "jpeg_blockiness": 35,
+        "too_large_bytes": 25,
+        "missing_in_shard_index": 5
+      }
+    }
+  },
+  "disjointness_verified": true
+}
