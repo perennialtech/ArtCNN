@@ -12,7 +12,8 @@ LOG_DIR="${4:-/content/logs}"
 WEIGHTS_DIR="${5:-/content/weights}"
 
 PHASE="${PHASE:-all}"                # all | A | B | C
-SKIP_MODE="${SKIP_MODE:-bilinear}"   # bilinear | catmull_rom (locked after Phase A)
+SKIP_MODE_C3F8="${SKIP_MODE_C3F8:-catmull_rom}"   # Locked by Phase A (p=0.0005, +0.148 dB)
+SKIP_MODE_LARGE="${SKIP_MODE_LARGE:-bilinear}"     # Locked by Phase A (p=0.0005, +0.033 dB)
 HF_REPO="${HF_REPO:-8q0sb/artcnn-clean-stills-v2}"
 HF_PREFIX="${HF_PREFIX:-pareto-max}"
 LAZY_ARGS="${LAZY_ARGS:---lazy --num-workers 4}"
@@ -121,7 +122,7 @@ train_stage2_soup() {
     --stage2-raw-output "$raw_out" \
     --family "$family" --filters "$filters" --blocks "$blocks" \
     --scale "$scale" --skip-mode "$skip_mode" \
-    --steps "$steps" --eval-every 1000 --batch "$batch" --patch "$patch" \
+    --steps "$steps" --eval-every 2000 --batch "$batch" --patch "$patch" \
     --lr "$lr" --ecb --qat-frac 0.5 --dists-weight 0.025 --lpips-weight 0.03 \
     --ldl-weight 0.50 --dists-every 2 --psnr-guardrail 0.35 --compile --seed "$SEED" \
     $LAZY_ARGS "${extra[@]}" \
@@ -153,27 +154,27 @@ fi
 # Phase B: 2x R8F64 Teacher -> 2x C3F8, C4F32, R6F48 (Stage 1 + Stage 2 + Soup) -> Sealed 2x Eval
 # =============================================================================
 if [ "$PHASE" = "all" ] || [ "$PHASE" = "B" ]; then
-  log "=== PHASE B: 2x Teacher + Students (skip_mode=$SKIP_MODE) ==="
+  log "=== PHASE B: 2x Teacher + Students (skip_c3f8=$SKIP_MODE_C3F8 skip_large=$SKIP_MODE_LARGE) ==="
   TEACHER_2X="$CKPT_DIR/teachers/ArtCNN_R8F64_Teacher_2x.npz"
-  train_stage1 "Teacher_R8F64_2x" "r" 64 8 2 "$SKIP_MODE" 24000 4e-4 128 192 24 "$TEACHER_2X"
+  train_stage1 "Teacher_R8F64_2x" "r" 64 8 2 "$SKIP_MODE_LARGE" 24000 4e-4 128 192 24 "$TEACHER_2X"
 
   # 2x C3F8
   S1_C3F8="$CKPT_DIR/stage1_2x/ArtCNN_C3F8_Clean.npz"
   OUT_C3F8="$CKPT_DIR/final_2x/ArtCNN_C3F8_Clean.npz"
-  train_stage1     "C3F8_2x"  "c" 8  3 2 "$SKIP_MODE" 24000 8e-4 128 192 32 "$S1_C3F8"  "$TEACHER_2X"
-  train_stage2_soup "C3F8_2x" "c" 8  3 2 "$SKIP_MODE"  6000 1e-4 192 24 "$S1_C3F8"  "$OUT_C3F8" "$TEACHER_2X"
+  train_stage1     "C3F8_2x"  "c" 8  3 2 "$SKIP_MODE_C3F8" 24000 8e-4 128 192 32 "$S1_C3F8"  "$TEACHER_2X"
+  train_stage2_soup "C3F8_2x" "c" 8  3 2 "$SKIP_MODE_C3F8"  6000 1e-4 192 24 "$S1_C3F8"  "$OUT_C3F8" "$TEACHER_2X"
 
   # 2x C4F32
   S1_C4F32="$CKPT_DIR/stage1_2x/ArtCNN_C4F32_Clean.npz"
   OUT_C4F32="$CKPT_DIR/final_2x/ArtCNN_C4F32_Clean.npz"
-  train_stage1     "C4F32_2x"  "c" 32 4 2 "$SKIP_MODE" 28000 6e-4 128 192 32 "$S1_C4F32" "$TEACHER_2X"
-  train_stage2_soup "C4F32_2x" "c" 32 4 2 "$SKIP_MODE"  6000 8e-5 192 24 "$S1_C4F32" "$OUT_C4F32" "$TEACHER_2X"
+  train_stage1     "C4F32_2x"  "c" 32 4 2 "$SKIP_MODE_LARGE" 28000 6e-4 128 192 32 "$S1_C4F32" "$TEACHER_2X"
+  train_stage2_soup "C4F32_2x" "c" 32 4 2 "$SKIP_MODE_LARGE"  6000 8e-5 192 24 "$S1_C4F32" "$OUT_C4F32" "$TEACHER_2X"
 
   # 2x R6F48
   S1_R6F48="$CKPT_DIR/stage1_2x/ArtCNN_R6F48_Clean.npz"
   OUT_R6F48="$CKPT_DIR/final_2x/ArtCNN_R6F48_Clean.npz"
-  train_stage1     "R6F48_2x"  "r" 48 6 2 "$SKIP_MODE" 28000 5e-4 128 192 24 "$S1_R6F48" "$TEACHER_2X"
-  train_stage2_soup "R6F48_2x" "r" 48 6 2 "$SKIP_MODE"  6000 6e-5 192 16 "$S1_R6F48" "$OUT_R6F48" "$TEACHER_2X"
+  train_stage1     "R6F48_2x"  "r" 48 6 2 "$SKIP_MODE_LARGE" 28000 5e-4 128 192 24 "$S1_R6F48" "$TEACHER_2X"
+  train_stage2_soup "R6F48_2x" "r" 48 6 2 "$SKIP_MODE_LARGE"  6000 6e-5 192 16 "$S1_R6F48" "$OUT_R6F48" "$TEACHER_2X"
 
   log "=== Phase B Sealed 2x Holdout Eval (v2 121-image apples-to-apples vs baseline checkpoints) ==="
   python3 -u "$REPO_DIR/training/eval_pareto.py" \
@@ -202,21 +203,21 @@ fi
 # Phase C: 4x R8F64_4x Teacher -> native 4x C3F8_4x, C4F32_4x -> Sealed 4x Eval vs Chained 2x->2x
 # =============================================================================
 if [ "$PHASE" = "all" ] || [ "$PHASE" = "C" ]; then
-  log "=== PHASE C: Native 4x Teacher + Students (skip_mode=$SKIP_MODE) ==="
+  log "=== PHASE C: Native 4x Teacher + Students (skip_c3f8=$SKIP_MODE_C3F8 skip_large=$SKIP_MODE_LARGE) ==="
   TEACHER_4X="$CKPT_DIR/teachers/ArtCNN_R8F64_Teacher_4x.npz"
-  train_stage1 "Teacher_R8F64_4x" "r" 64 8 4 "$SKIP_MODE" 24000 4e-4 192 256 24 "$TEACHER_4X"
+  train_stage1 "Teacher_R8F64_4x" "r" 64 8 4 "$SKIP_MODE_LARGE" 24000 4e-4 192 256 24 "$TEACHER_4X"
 
   # 4x C3F8_4x
   S1_C3F8_4X="$CKPT_DIR/stage1_4x/ArtCNN_C3F8_Clean_4x.npz"
   OUT_C3F8_4X="$CKPT_DIR/final_4x/ArtCNN_C3F8_Clean_4x.npz"
-  train_stage1     "C3F8_4x"  "c" 8  3 4 "$SKIP_MODE" 24000 8e-4 192 256 32 "$S1_C3F8_4X"  "$TEACHER_4X"
-  train_stage2_soup "C3F8_4x" "c" 8  3 4 "$SKIP_MODE"  6000 1e-4 256 24 "$S1_C3F8_4X"  "$OUT_C3F8_4X" "$TEACHER_4X"
+  train_stage1     "C3F8_4x"  "c" 8  3 4 "$SKIP_MODE_C3F8" 24000 8e-4 192 256 32 "$S1_C3F8_4X"  "$TEACHER_4X"
+  train_stage2_soup "C3F8_4x" "c" 8  3 4 "$SKIP_MODE_C3F8"  6000 1e-4 256 24 "$S1_C3F8_4X"  "$OUT_C3F8_4X" "$TEACHER_4X"
 
   # 4x C4F32_4x
   S1_C4F32_4X="$CKPT_DIR/stage1_4x/ArtCNN_C4F32_Clean_4x.npz"
   OUT_C4F32_4X="$CKPT_DIR/final_4x/ArtCNN_C4F32_Clean_4x.npz"
-  train_stage1     "C4F32_4x"  "c" 32 4 4 "$SKIP_MODE" 28000 6e-4 192 256 32 "$S1_C4F32_4X" "$TEACHER_4X"
-  train_stage2_soup "C4F32_4x" "c" 32 4 4 "$SKIP_MODE"  6000 8e-5 256 24 "$S1_C4F32_4X" "$OUT_C4F32_4X" "$TEACHER_4X"
+  train_stage1     "C4F32_4x"  "c" 32 4 4 "$SKIP_MODE_LARGE" 28000 6e-4 192 256 32 "$S1_C4F32_4X" "$TEACHER_4X"
+  train_stage2_soup "C4F32_4x" "c" 32 4 4 "$SKIP_MODE_LARGE"  6000 8e-5 256 24 "$S1_C4F32_4X" "$OUT_C4F32_4X" "$TEACHER_4X"
 
   log "=== Phase C Sealed 4x Holdout Eval (v2 121-image: native 4x vs chained 2x->2x) ==="
   python3 -u "$REPO_DIR/training/eval_pareto.py" \
