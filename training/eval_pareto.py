@@ -30,24 +30,37 @@ def _load_rgb(path: Path, scale: int = 2) -> np.ndarray:
     return rgb[: h - (h % scale), : w - (w % scale)]
 
 
-def _paired_bootstrap_ci(diffs: np.ndarray, n_boot: int = 2000, seed: int = 42) -> Dict[str, float]:
-    """Paired bootstrap 95% CI and two-sided sign-flip p-value at the image/artist cluster level."""
-    n = len(diffs)
-    mean = float(diffs.mean())
+def _paired_bootstrap_ci(
+    diffs: np.ndarray,
+    clusters: Optional[List[str]] = None,
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> Dict[str, float]:
+    """Paired bootstrap 95% CI and two-sided sign-flip p-value clustered at the artist level."""
+    if clusters is not None and len(clusters) == len(diffs):
+        grouped: Dict[str, List[float]] = defaultdict(list)
+        for c, d in zip(clusters, diffs):
+            grouped[c].append(float(d))
+        unit_diffs = np.array([float(np.mean(vs)) for vs in grouped.values()], dtype=np.float64)
+    else:
+        unit_diffs = np.asarray(diffs, dtype=np.float64)
+    n = len(unit_diffs)
+    mean = float(unit_diffs.mean()) if n > 0 else 0.0
     if n < 2:
-        return {"mean_delta": mean, "ci95_lo": mean, "ci95_hi": mean, "p_value": 1.0}
+        return {"mean_delta": mean, "ci95_lo": mean, "ci95_hi": mean, "p_value": 1.0, "n_clusters": int(n)}
     rng = np.random.default_rng(seed)
     idx = rng.integers(0, n, size=(n_boot, n))
-    boot_means = diffs[idx].mean(axis=1)
+    boot_means = unit_diffs[idx].mean(axis=1)
     lo, hi = np.percentile(boot_means, [2.5, 97.5])
     signs = rng.choice([-1.0, 1.0], size=(n_boot, n))
-    perm_means = (signs * diffs[None, :]).mean(axis=1)
+    perm_means = (signs * unit_diffs[None, :]).mean(axis=1)
     p_val = float((np.abs(perm_means) >= abs(mean)).mean())
     return {
         "mean_delta": round(mean, 5),
         "ci95_lo": round(float(lo), 5),
         "ci95_hi": round(float(hi), 5),
         "p_value": round(max(p_val, 1.0 / n_boot), 5),
+        "n_clusters": int(n),
     }
 
 
@@ -176,11 +189,12 @@ def main() -> None:
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     entries = json.loads(args.holdout_manifest.read_text(encoding="utf-8"))
+    kept_entries = [e for e in entries if (args.frames_dir / e["file"]).exists()]
     items: List[Tuple[np.ndarray, str]] = [
         (_load_rgb(args.frames_dir / e["file"], scale=args.scale), str(e.get("bucket", "default")))
-        for e in entries
-        if (args.frames_dir / e["file"]).exists()
+        for e in kept_entries
     ]
+    clusters: List[str] = [str(e.get("artist") or e["file"]) for e in kept_entries]
     print(f"Evaluating ({args.scale}x) on {len(items)} held-out clean RGB frames...", flush=True)
 
     lpips_w = find_lpips_weights()
@@ -247,7 +261,7 @@ def main() -> None:
             if bckpt.stem in new_per_img:
                 n_per_img = new_per_img[bckpt.stem]
                 paired[bckpt.stem] = {
-                    metric: _paired_bootstrap_ci(n_per_img[metric] - b_per_img[metric])
+                    metric: _paired_bootstrap_ci(n_per_img[metric] - b_per_img[metric], clusters=clusters)
                     for metric in n_per_img
                     if metric in b_per_img
                 }
@@ -296,7 +310,7 @@ def main() -> None:
                 continue
             c_per_img = chained_per_img[match_key]
             paired_4x[f"{native_stem}_vs_{match_key}_chained2x"] = {
-                metric: _paired_bootstrap_ci(n_per_img[metric] - c_per_img[metric])
+                metric: _paired_bootstrap_ci(n_per_img[metric] - c_per_img[metric], clusters=clusters)
                 for metric in n_per_img
                 if metric in c_per_img
             }
