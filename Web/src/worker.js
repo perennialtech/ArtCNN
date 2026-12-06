@@ -23,15 +23,17 @@ self.onmessage = async (event) => {
         type: "ready",
         backend: upscaler.backend,
         precision: upscaler.precision,
+        scale: upscaler.model?.manifest?.scale || 2,
       });
       return;
     }
 
     if (msg.type === "upscale") {
       if (!upscaler) throw new Error("Worker upscaler is not initialized.");
+      const scale = msg.scale ?? (upscaler.model?.manifest?.scale || 2);
       const rgba = new Uint8ClampedArray(msg.buffer);
       const out = await upscaler.upscaleRgba(rgba, msg.width, msg.height, {
-        scale: msg.scale ?? 2,
+        scale,
         tileSize: msg.tileSize ?? 256,
         overlap: msg.overlap,
         onProgress: (progress) => {
@@ -43,8 +45,8 @@ self.onmessage = async (event) => {
           id: msg.id,
           type: "result",
           buffer: out.buffer,
-          width: msg.width * (msg.scale ?? 2),
-          height: msg.height * (msg.scale ?? 2),
+          width: msg.width * scale,
+          height: msg.height * scale,
         },
         [out.buffer],
       );

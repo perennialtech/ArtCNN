@@ -252,6 +252,12 @@ async function renderStill() {
 async function rebuildUpscaler() {
   const entry = catalog[modelSelect.selectedIndex];
   if (!entry) return;
+  const modelScale = entry.scale || 2;
+  const opt2 = scaleSelect.querySelector('option[value="2"]');
+  if (opt2) opt2.disabled = modelScale === 4;
+  if (modelScale === 4) {
+    scaleSelect.value = "4";
+  }
   const requested = backendSelect.value;
   const useF16 = requested !== "cpu" && webgpuSupport.f16 && Boolean(entry.weights_f16);
   const targetPrecision = useF16 ? "f16" : "f32";

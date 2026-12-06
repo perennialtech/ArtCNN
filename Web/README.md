@@ -45,7 +45,7 @@ upscaler.destroy();
 import { createWorkerUpscaler } from "./Web/src/index.js";
 
 const worker = await createWorkerUpscaler({
-  modelUrl: "./Web/models/ArtCNN_R4F32_Clean.json",
+  modelUrl: "./Web/models/ArtCNN_R6F48_Clean.json",
 });
 
 const outRgba = await worker.upscaleRgba(imageData.data, imageData.width, imageData.height, {
@@ -60,12 +60,13 @@ worker.destroy();
 ## Regenerating browser bundles
 
 ```sh
-PYTHONPATH=training uv run --locked python training/export_web.py
+PYTHONPATH=training uv run --frozen --group training python training/export_web.py
 ```
 
 ## Running tests
 
 ```sh
-node --test Web/tests/*.mjs
-PYTHONPATH=training uv run --locked python -m unittest training/tests/test_export.py
+node --test Web/tests/test_web.mjs
+node Web/tests/bench_webgpu.mjs
+PYTHONPATH=training uv run --frozen --group training python -m unittest discover -s training/tests -v
 ```

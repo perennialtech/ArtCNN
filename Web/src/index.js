@@ -170,6 +170,7 @@ export async function createWorkerUpscaler(options) {
   return {
     backend: ready.backend,
     precision: ready.precision,
+    scale: ready.scale,
     async upscaleRgba(rgba, width, height, runOptions = {}) {
       const copy = new Uint8ClampedArray(rgba);
       const res = await call(
@@ -178,7 +179,7 @@ export async function createWorkerUpscaler(options) {
           buffer: copy.buffer,
           width,
           height,
-          scale: runOptions.scale ?? 2,
+          scale: runOptions.scale,
           tileSize: runOptions.tileSize ?? 256,
           overlap: runOptions.overlap,
         },
