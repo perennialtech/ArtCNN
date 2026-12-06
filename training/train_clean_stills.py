@@ -243,6 +243,8 @@ def main() -> None:
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument("--use-dists", action="store_true", help="Enable DISTS perceptual loss if weights are found")
     parser.add_argument("--dists-weight", type=float, default=0.02)
+    parser.add_argument("--dists-every", type=int, default=1, help="Apply DISTS loss every N steps (scales weight by N)")
+    parser.add_argument("--compile", action="store_true", help="Compile model and DISTS with torch.compile")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -250,6 +252,7 @@ def main() -> None:
     np.random.seed(args.seed)
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
+    torch.backends.cudnn.benchmark = True
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     val_frames = load_frames_from_manifest(
@@ -277,22 +280,29 @@ def main() -> None:
         train_frames = load_frames_from_manifest(args.train_manifest, args.train_frames, exclude_group=args.exclude_group)
         print(f"Loaded {len(train_frames)} train frames, {len(val_frames)} val frames on {device}", flush=True)
         ds = CleanPatchDataset(train_frames, args.patch, args.steps, args.batch, args.seed)
-        loader = DataLoader(ds, batch_size=args.batch, shuffle=False, num_workers=0, drop_last=True)
+        loader = DataLoader(ds, batch_size=args.batch, shuffle=False, num_workers=0, pin_memory=(device.type == "cuda"), drop_last=True)
 
     cfg = ArtCNNRGBConfig(family=args.family, filters=args.filters, blocks=args.blocks)
     model = ArtCNNRGB(cfg, use_ecb=args.ecb).to(device)
+    if device.type == "cuda":
+        model = model.to(memory_format=torch.channels_last)
     ema_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    train_model = torch.compile(model) if (args.compile and device.type == "cuda") else model
 
     dists_fn = None
     if args.use_dists:
         dists_w = find_dists_weights()
         if dists_w:
             dists_fn = DISTS(*dists_w).to(device).eval()
-            print(f"Enabled DISTS perceptual loss (weight={args.dists_weight}) from {dists_w[1]}", flush=True)
+            if device.type == "cuda":
+                dists_fn = dists_fn.to(memory_format=torch.channels_last)
+                if args.compile:
+                    dists_fn = torch.compile(dists_fn)
+            print(f"Enabled DISTS perceptual loss (weight={args.dists_weight}, every={args.dists_every}) from {dists_w[1]}", flush=True)
         else:
             print("WARNING: --use-dists requested but DISTS weights not found; continuing without DISTS.", flush=True)
 
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4, fused=(device.type == "cuda"))
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.steps, eta_min=args.lr * 0.03)
 
     best_psnr = -1.0
@@ -305,12 +315,16 @@ def main() -> None:
         model.train()
         model.qat_fp16 = step >= qat_start
         hr = hr.to(device, non_blocking=True)
+        if device.type == "cuda":
+            hr = hr.contiguous(memory_format=torch.channels_last)
         mode = int(rng.choice(4, p=[0.40, 0.25, 0.10, 0.25]))
         lr = clean_downscale_batch(hr, mode)
+        if device.type == "cuda":
+            lr = lr.contiguous(memory_format=torch.channels_last)
 
         opt.zero_grad(set_to_none=True)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=(device.type == "cuda")):
-            pred = model(lr)
+            pred = train_model(lr)
         pred_f = pred.float()
         charb = torch.sqrt((pred_f - hr) ** 2 + 1e-6).mean()
         edge = sobel_edge_loss(
@@ -320,8 +334,8 @@ def main() -> None:
         fft_l = fft_magnitude_loss(pred_f, hr)
         ssim_l = ssim_loss(pred_f.clamp(0.0, 1.0), hr)
         loss = charb + 0.12 * edge + 0.04 * fft_l + 0.04 * ssim_l
-        if dists_fn is not None:
-            loss = loss + args.dists_weight * dists_fn(pred_f.clamp(0.0, 1.0), hr).mean()
+        if dists_fn is not None and (step % max(1, args.dists_every) == 0):
+            loss = loss + (args.dists_weight * max(1, args.dists_every)) * dists_fn(pred_f.clamp(0.0, 1.0), hr).mean()
 
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
