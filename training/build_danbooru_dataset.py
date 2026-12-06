@@ -6,8 +6,9 @@
 Streams metadata.parquet (or reads a local copy), filters for clean high-resolution
 original PNG anime illustrations, fetches exact byte ranges from images/XXXX.tar
 using images/XXXX.json indices, enforces pixel-level quality gates (alpha, chroma,
-8x8 JPEG blockiness, high-frequency sharpness, clean Lanczos-3 cap at 2048px), and
-verifies exact SHA-256 and perceptual dHash disjointness across train/val/holdout.
+8x8 JPEG blockiness, high-frequency sharpness, clean Lanczos-3 cap at 2048px),
+optionally preserves frozen val/holdout manifests verbatim, and verifies transitive
+artist, ID, MD5, SHA-256, and perceptual dHash disjointness across train/val/holdout.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import math
 from pathlib import Path
 import time
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import cv2
 import numpy as np
@@ -32,6 +33,7 @@ import pyarrow.parquet as pq
 
 REPO_BASE = "https://huggingface.co/datasets/deepghs/danbooru2024-sfw/resolve/main"
 USER_AGENT = "ArtCNN-Dataset-Builder/1.0"
+CROSS_SPLIT_DHASH_MAX_HAMMING = 6
 
 EXCLUDE_TAGS = (
     "ai_generated",
@@ -74,6 +76,10 @@ PAINTERLY_SCENIC_TAGS = (
     "landscape",
     "outdoors",
 )
+
+
+def _artist_tokens(artist_str: str) -> Set[str]:
+    return {tok.strip().lower() for tok in str(artist_str or "").split() if tok.strip()}
 
 
 def _fetch_bytes(url: str, start: Optional[int] = None, end: Optional[int] = None, retries: int = 4) -> Tuple[bytes, Any]:
@@ -180,6 +186,7 @@ def load_candidate_metadata(
     min_side: int,
     min_score: int,
     seed: int,
+    extra_shards: Optional[Set[int]] = None,
 ) -> pd.DataFrame:
     cols = [
         "id",
@@ -204,6 +211,8 @@ def load_candidate_metadata(
 
     rng = np.random.default_rng(seed)
     chosen_shards = set(int(x) for x in rng.choice(1000, size=min(num_shards, 1000), replace=False))
+    if extra_shards:
+        chosen_shards |= {int(s) for s in extra_shards}
     print(f"Selected {len(chosen_shards)} shards for candidate pool", flush=True)
 
     chunks = []
@@ -258,6 +267,70 @@ def fetch_shard_indices(shards: List[int], workers: int = 16) -> Dict[int, Dict[
     return indices
 
 
+def _filter_excluded_candidates(
+    df: pd.DataFrame,
+    excluded_ids: Set[int],
+    excluded_md5s: Set[str],
+    excluded_artist_tokens: Set[str],
+) -> pd.DataFrame:
+    """Drop all rows matching any kept val/holdout ID, MD5, or transitive artist token."""
+    if df.empty:
+        return df
+    # Expand excluded MD5s and artist tokens transitively from matching rows in df
+    all_excl_ids = set(excluded_ids)
+    all_excl_md5s = {m.lower() for m in excluded_md5s if m}
+    all_excl_tokens = {t.lower() for t in excluded_artist_tokens if t}
+
+    if all_excl_ids:
+        matched_by_id = df[df["id"].isin(all_excl_ids)]
+        for m in matched_by_id["md5"].dropna().astype(str):
+            all_excl_md5s.add(m.lower())
+        for a in matched_by_id["artist"].dropna().astype(str):
+            all_excl_tokens |= _artist_tokens(a)
+
+    mask = pd.Series(True, index=df.index)
+    if all_excl_ids:
+        mask &= ~df["id"].isin(all_excl_ids)
+    if all_excl_md5s:
+        mask &= ~df["md5"].fillna("").astype(str).str.lower().isin(all_excl_md5s)
+    if all_excl_tokens:
+        # Reject any row if ANY of its space-separated artist tokens is in all_excl_tokens
+        has_overlap = df["artist"].fillna("").map(lambda a: bool(_artist_tokens(a) & all_excl_tokens))
+        mask &= ~has_overlap
+    return df[mask].copy()
+
+
+def _partition_artist_components(artists: List[str], rng: np.random.Generator) -> List[Set[str]]:
+    """Group multi-artist strings into connected components by shared artist tokens."""
+    token_to_idx: Dict[str, int] = {}
+    parent = list(range(len(artists)))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    for i, a in enumerate(artists):
+        for tok in _artist_tokens(a):
+            if tok in token_to_idx:
+                union(i, token_to_idx[tok])
+            else:
+                token_to_idx[tok] = i
+
+    comp_map: Dict[int, Set[str]] = {}
+    for i, a in enumerate(artists):
+        comp_map.setdefault(find(i), set()).add(a)
+    comps = list(comp_map.values())
+    order = rng.permutation(len(comps))
+    return [comps[int(i)] for i in order]
+
+
 def plan_artist_disjoint_candidates(
     df: pd.DataFrame,
     train_targets: Dict[str, int],
@@ -266,21 +339,32 @@ def plan_artist_disjoint_candidates(
     max_per_artist_train: int,
     oversample: float,
     seed: int,
+    excluded_ids: Optional[Set[int]] = None,
+    excluded_md5s: Optional[Set[str]] = None,
+    excluded_artist_tokens: Optional[Set[str]] = None,
+    skip_splits: Optional[Set[str]] = None,
 ) -> Dict[str, List[Dict[str, Any]]]:
     rng = np.random.default_rng(seed)
+    skip = set(skip_splits or ())
 
-    # Strict artist-disjoint partitioning: only known-artist rows eligible for holdout & val
-    known = df[df["artist"] != ""].copy()
-    artists = known["artist"].unique().copy()
-    rng.shuffle(artists)
+    filtered = _filter_excluded_candidates(
+        df,
+        excluded_ids=excluded_ids or set(),
+        excluded_md5s=excluded_md5s or set(),
+        excluded_artist_tokens=excluded_artist_tokens or set(),
+    )
 
-    # Reserve ~15% of known artists for holdout, ~8% for val, rest + unknown artists for train
-    n_art = len(artists)
-    n_hold_art = max(400, int(n_art * 0.15))
-    n_val_art = max(200, int(n_art * 0.08))
-    hold_artists = set(artists[:n_hold_art])
-    val_artists = set(artists[n_hold_art : n_hold_art + n_val_art])
-    train_artists = set(artists[n_hold_art + n_val_art :])
+    known = filtered[filtered["artist"] != ""].copy()
+    unique_artists = list(known["artist"].unique())
+    comps = _partition_artist_components(unique_artists, rng)
+
+    n_comps = len(comps)
+    n_hold_comp = 0 if "holdout" in skip else max(400, int(n_comps * 0.15))
+    n_val_comp = 0 if "val" in skip else max(200, int(n_comps * 0.08))
+
+    hold_artists: Set[str] = set().union(*comps[:n_hold_comp]) if n_hold_comp > 0 else set()
+    val_artists: Set[str] = set().union(*comps[n_hold_comp : n_hold_comp + n_val_comp]) if n_val_comp > 0 else set()
+    train_artists: Set[str] = set().union(*comps[n_hold_comp + n_val_comp :]) if (n_hold_comp + n_val_comp) < n_comps else set()
 
     assert hold_artists.isdisjoint(val_artists)
     assert hold_artists.isdisjoint(train_artists)
@@ -294,9 +378,11 @@ def plan_artist_disjoint_candidates(
         chosen = []
         used_ids = set()
         for bucket, target in targets.items():
-            need = int(math.ceil(target * oversample))
+            if target <= 0:
+                continue
+            bucket_oversample = max(oversample, 2.6) if bucket == "cel_flat" else oversample
+            need = int(math.ceil(target * bucket_oversample))
             bdf = sub[sub["bucket"] == bucket].copy()
-            # Deterministic shuffle with mild preference for higher scores
             bdf = bdf.sample(frac=1.0, random_state=int(rng.integers(0, 2**31 - 1)))
             artist_counts: Counter[str] = Counter()
             picked = 0
@@ -324,15 +410,76 @@ def plan_artist_disjoint_candidates(
                     break
         return chosen
 
-    hold_df = known[known["artist"].isin(hold_artists)]
-    val_df = known[known["artist"].isin(val_artists)]
-    train_df = df[(df["artist"].isin(train_artists)) | (df["artist"] == "")]
+    out: Dict[str, List[Dict[str, Any]]] = {"holdout": [], "val": [], "train": []}
+    if "holdout" not in skip:
+        hold_df = known[known["artist"].isin(hold_artists)]
+        out["holdout"] = _sample_split(hold_df, holdout_targets, max_per_artist=1)
+    if "val" not in skip:
+        val_df = known[known["artist"].isin(val_artists)]
+        out["val"] = _sample_split(val_df, val_targets, max_per_artist=1)
+    if "train" not in skip:
+        train_df = filtered[(filtered["artist"].isin(train_artists)) | (filtered["artist"] == "")]
+        out["train"] = _sample_split(train_df, train_targets, max_per_artist=max_per_artist_train)
+    return out
 
-    return {
-        "holdout": _sample_split(hold_df, holdout_targets, max_per_artist=1),
-        "val": _sample_split(val_df, val_targets, max_per_artist=1),
-        "train": _sample_split(train_df, train_targets, max_per_artist=max_per_artist_train),
-    }
+
+def _materialize_kept_entry(
+    entry: Dict[str, Any],
+    shard_index: Dict[str, Any],
+    out_dir: Path,
+    max_edge: int,
+) -> Tuple[Dict[str, Any], str]:
+    """Ensure an existing frozen val/holdout entry is materialized in out_dir/frames/."""
+    out_path = out_dir / entry["file"]
+    expected_sha = entry.get("sha256")
+    if out_path.is_file():
+        if expected_sha:
+            actual_sha = hashlib.sha256(out_path.read_bytes()).hexdigest()
+            if actual_sha == expected_sha:
+                return entry, "cached"
+        else:
+            return entry, "cached"
+
+    fname = f"{entry['id']}.png"
+    meta = shard_index.get(fname)
+    if meta is None:
+        raise RuntimeError(f"Frozen manifest item {fname} missing in shard {entry['shard']:04d} index")
+
+    tar_url = f"{REPO_BASE}/images/{int(entry['shard']):04d}.tar"
+    raw, _ = _fetch_bytes(tar_url, meta["offset"], meta["offset"] + meta["size"] - 1)
+    im = Image.open(io.BytesIO(raw))
+    im.load()
+    if "A" in im.mode or im.mode == "P":
+        rgb = np.asarray(im.convert("RGBA"))[:, :, :3]
+    else:
+        rgb = np.asarray(im.convert("RGB"))
+
+    orig_h, orig_w = rgb.shape[:2]
+    target_w = int(entry.get("w", orig_w - (orig_w % 2)))
+    target_h = int(entry.get("h", orig_h - (orig_h % 2)))
+    if max(orig_h, orig_w) > max_edge or (orig_w < target_w or orig_h < target_h):
+        rgb = np.asarray(Image.fromarray(rgb).resize((target_w, target_h), Image.Resampling.LANCZOS))
+    elif (orig_w, orig_h) != (target_w, target_h):
+        if orig_w - target_w <= 1 and orig_h - target_h <= 1:
+            rgb = rgb[:target_h, :target_w]
+        else:
+            rgb = np.asarray(Image.fromarray(rgb).resize((target_w, target_h), Image.Resampling.LANCZOS))
+
+    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    ok, buf = cv2.imencode(".png", bgr, [cv2.IMWRITE_PNG_COMPRESSION, 3])
+    if not ok:
+        raise RuntimeError(f"Failed to encode frozen manifest item {fname}")
+    out_bytes = buf.tobytes()
+    out_path.write_bytes(out_bytes)
+
+    if entry.get("dhash"):
+        dh_actual = _dhash64(rgb)
+        dh_expected = int(entry["dhash"], 16)
+        if _hamming64(dh_actual, dh_expected) > 1:
+            raise RuntimeError(
+                f"Materialized frozen item {fname} dHash mismatch: actual={dh_actual:016x} expected={dh_expected:016x}"
+            )
+    return entry, "fetched"
 
 
 def _fetch_and_validate_one(
@@ -430,6 +577,7 @@ def _fetch_and_validate_one(
         "bucket": cand["bucket"],
         "score": cand["score"],
         "shard": cand["shard"],
+        "md5": cand.get("md5", ""),
         "orig_w": orig_w,
         "orig_h": orig_h,
         "w": int(rgb.shape[1]),
@@ -443,14 +591,83 @@ def _fetch_and_validate_one(
     return entry, "ok"
 
 
+def verify_split_disjointness(
+    final_splits: Dict[str, List[Dict[str, Any]]],
+    dhash_max_hamming: int = CROSS_SPLIT_DHASH_MAX_HAMMING,
+) -> Dict[str, Any]:
+    """Fail-closed transitive verification of ID, artist token, MD5, SHA-256, and dHash disjointness."""
+    pairs = (("holdout", "val"), ("holdout", "train"), ("val", "train"))
+    split_ids = {k: {int(e["id"]) for e in v if e.get("id") is not None} for k, v in final_splits.items()}
+    split_md5s = {k: {str(e["md5"]).lower() for e in v if e.get("md5")} for k, v in final_splits.items()}
+    split_shas = {k: {str(e["sha256"]) for e in v if e.get("sha256")} for k, v in final_splits.items()}
+    split_artist_tokens = {
+        k: {tok for e in v for tok in _artist_tokens(e.get("artist", ""))}
+        for k, v in final_splits.items()
+    }
+    split_dhashes = {
+        k: [(int(e["id"]), int(e["dhash"], 16)) for e in v if e.get("dhash")]
+        for k, v in final_splits.items()
+    }
+
+    min_cross_hamming = 64
+    for s1, s2 in pairs:
+        id_ov = split_ids[s1] & split_ids[s2]
+        if id_ov:
+            raise RuntimeError(f"Split ID collision between {s1} and {s2}: {sorted(id_ov)[:5]}")
+        art_ov = split_artist_tokens[s1] & split_artist_tokens[s2]
+        if art_ov:
+            raise RuntimeError(f"Transitive artist collision between {s1} and {s2}: {sorted(art_ov)[:5]}")
+        md5_ov = split_md5s[s1] & split_md5s[s2]
+        if md5_ov:
+            raise RuntimeError(f"Split MD5 collision between {s1} and {s2}: {sorted(md5_ov)[:5]}")
+        sha_ov = split_shas[s1] & split_shas[s2]
+        if sha_ov:
+            raise RuntimeError(f"Split SHA-256 collision between {s1} and {s2}: {sorted(sha_ov)[:5]}")
+
+        # Check all cross-split perceptual dHash pairs against dhash_max_hamming
+        d2_list = split_dhashes[s2]
+        for id1, dh1 in split_dhashes[s1]:
+            for id2, dh2 in d2_list:
+                dist = _hamming64(dh1, dh2)
+                if dist < min_cross_hamming:
+                    min_cross_hamming = dist
+                if dist <= dhash_max_hamming:
+                    raise RuntimeError(
+                        f"Cross-split dHash collision between {s1}:{id1} and {s2}:{id2} "
+                        f"(hamming={dist} <= {dhash_max_hamming})"
+                    )
+
+    return {
+        "disjointness_verified": True,
+        "dhash_max_hamming_excluded": dhash_max_hamming,
+        "min_cross_split_dhash_hamming": int(min_cross_hamming),
+    }
+
+
+def _compute_train_targets(train_size: int, cel_fraction: float) -> Dict[str, int]:
+    if not (0.0 < cel_fraction < 1.0):
+        raise ValueError(f"--cel-fraction must be in (0, 1), got {cel_fraction}")
+    if cel_fraction <= 0.35:
+        scenic_frac = cel_fraction
+    else:
+        scenic_frac = (1.0 - cel_fraction) * 0.40
+    cel_n = int(round(train_size * cel_fraction))
+    scenic_n = int(round(train_size * scenic_frac))
+    std_n = max(0, train_size - cel_n - scenic_n)
+    return {"standard": std_n, "cel_flat": cel_n, "painterly_scenic": scenic_n}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, required=True, help="Output directory for frames/ and manifests")
     parser.add_argument("--parquet-path", type=Path, default=None, help="Optional local metadata.parquet path")
     parser.add_argument("--num-shards", type=int, default=80, help="Number of Danbooru shards to sample (out of 1000)")
-    parser.add_argument("--train-size", type=int, default=2400, help="Total target train PNGs (50/25/25 stratified)")
-    parser.add_argument("--val-size", type=int, default=60, help="Total target dev val PNGs (equal across 3 buckets)")
-    parser.add_argument("--holdout-size", type=int, default=150, help="Total target sealed holdout PNGs (equal across 3 buckets)")
+    parser.add_argument("--train-size", type=int, default=2400, help="Total target train PNGs")
+    parser.add_argument("--val-size", type=int, default=60, help="Total target dev val PNGs (ignored if --keep-val-manifest)")
+    parser.add_argument("--holdout-size", type=int, default=150, help="Total target sealed holdout PNGs (ignored if --keep-holdout-manifest)")
+    parser.add_argument("--keep-val-manifest", type=Path, default=None, help="Preserve exact existing val manifest and materialize its frames")
+    parser.add_argument("--keep-holdout-manifest", type=Path, default=None, help="Preserve exact existing holdout manifest and materialize its frames")
+    parser.add_argument("--cel-fraction", type=float, default=None, help="Fraction of train split allocated to cel_flat (default 0.30 when expanding, else 0.25)")
     parser.add_argument("--min-side", type=int, default=1024)
     parser.add_argument("--max-edge", type=int, default=2048)
     parser.add_argument("--min-score", type=int, default=10)
@@ -465,39 +682,102 @@ def main() -> None:
     frames_dir = args.out_dir / "frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
 
-    train_targets = {
-        "standard": int(round(args.train_size * 0.50)),
-        "cel_flat": int(round(args.train_size * 0.25)),
-        "painterly_scenic": args.train_size - int(round(args.train_size * 0.50)) - int(round(args.train_size * 0.25)),
-    }
+    kept_manifests: Dict[str, List[Dict[str, Any]]] = {}
+    if args.keep_holdout_manifest is not None:
+        kept_manifests["holdout"] = json.loads(args.keep_holdout_manifest.read_text(encoding="utf-8"))
+        print(f"Loaded frozen holdout manifest ({len(kept_manifests['holdout'])} items): {args.keep_holdout_manifest}", flush=True)
+    if args.keep_val_manifest is not None:
+        kept_manifests["val"] = json.loads(args.keep_val_manifest.read_text(encoding="utf-8"))
+        print(f"Loaded frozen val manifest ({len(kept_manifests['val'])} items): {args.keep_val_manifest}", flush=True)
+
+    expanding = bool(kept_manifests)
+    cel_fraction = args.cel_fraction if args.cel_fraction is not None else (0.30 if expanding else 0.25)
+    train_targets = _compute_train_targets(args.train_size, cel_fraction)
     val_each = args.val_size // 3
     val_targets = {"standard": val_each, "cel_flat": val_each, "painterly_scenic": args.val_size - 2 * val_each}
     hold_each = args.holdout_size // 3
     holdout_targets = {"standard": hold_each, "cel_flat": hold_each, "painterly_scenic": args.holdout_size - 2 * hold_each}
+    print(f"Train targets (cel_fraction={cel_fraction:.2f}): {train_targets}", flush=True)
 
-    df = load_candidate_metadata(args.parquet_path, args.num_shards, args.min_side, args.min_score, args.seed)
+    excluded_ids: Set[int] = set()
+    excluded_md5s: Set[str] = set()
+    excluded_artist_tokens: Set[str] = set()
+    kept_shards: Set[int] = set()
+    for entries in kept_manifests.values():
+        for e in entries:
+            if e.get("id") is not None:
+                excluded_ids.add(int(e["id"]))
+            if e.get("md5"):
+                excluded_md5s.add(str(e["md5"]).lower())
+            if e.get("artist"):
+                excluded_artist_tokens |= _artist_tokens(e["artist"])
+            if e.get("shard") is not None:
+                kept_shards.add(int(e["shard"]))
+
+    df = load_candidate_metadata(
+        args.parquet_path,
+        args.num_shards,
+        args.min_side,
+        args.min_score,
+        args.seed,
+        extra_shards=kept_shards if kept_shards else None,
+    )
     planned = plan_artist_disjoint_candidates(
         df,
         train_targets=train_targets,
         val_targets=val_targets,
         holdout_targets=holdout_targets,
         max_per_artist_train=args.max_per_artist_train,
-        oversample=1.45,
+        oversample=1.55,
         seed=args.seed,
+        excluded_ids=excluded_ids,
+        excluded_md5s=excluded_md5s,
+        excluded_artist_tokens=excluded_artist_tokens,
+        skip_splits=set(kept_manifests.keys()),
     )
 
-    all_shards = sorted({c["shard"] for split in planned.values() for c in split})
+    all_shards = sorted(
+        {c["shard"] for split in planned.values() for c in split}
+        | kept_shards
+    )
     print(f"Fetching {len(all_shards)} shard index JSONs...", flush=True)
     shard_indices = fetch_shard_indices(all_shards, workers=args.workers)
 
-    # Process holdout -> val -> train so sealed holdout gets priority on any near-duplicate collisions
     split_targets = {"holdout": holdout_targets, "val": val_targets, "train": train_targets}
-    seen_sha: set[str] = set()
-    seen_dhashes: List[int] = []
+    seen_sha: Set[str] = set()
+    protected_dhashes: List[int] = []  # holdout + val dHashes enforced at Hamming <= 6
+    seen_dhashes: List[int] = []       # all accepted dHashes enforced at Hamming <= 4 within-split
     final_splits: Dict[str, List[Dict[str, Any]]] = {}
     rejection_stats: Dict[str, Counter[str]] = {}
 
+    # Process holdout -> val -> train so sealed holdout & val always get priority
     for split_name in ("holdout", "val", "train"):
+        if split_name in kept_manifests:
+            entries = kept_manifests[split_name]
+            print(f"\nMaterializing frozen split '{split_name}' ({len(entries)} items)...", flush=True)
+            status_counts: Counter[str] = Counter()
+            with ThreadPoolExecutor(max_workers=args.workers) as ex:
+                futs = [
+                    ex.submit(_materialize_kept_entry, e, shard_indices[int(e["shard"])], frames_dir, args.max_edge)
+                    for e in entries
+                ]
+                for fut in as_completed(futs):
+                    _, st = fut.result()
+                    status_counts[st] += 1
+            for e in entries:
+                if e.get("sha256"):
+                    seen_sha.add(str(e["sha256"]))
+                if e.get("dhash"):
+                    dh = int(e["dhash"], 16)
+                    protected_dhashes.append(dh)
+                    seen_dhashes.append(dh)
+            final_splits[split_name] = entries
+            rejection_stats[split_name] = Counter()
+            manifest_path = args.out_dir / f"{split_name}-manifest.json"
+            manifest_path.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+            print(f"Preserved {manifest_path} ({len(entries)} entries, status={dict(status_counts)})", flush=True)
+            continue
+
         targets = split_targets[split_name]
         cands = planned[split_name]
         accepted: List[Dict[str, Any]] = []
@@ -506,7 +786,6 @@ def main() -> None:
 
         print(f"\nBuilding split '{split_name}' (targets={targets}, candidates={len(cands)})...", flush=True)
         with ThreadPoolExecutor(max_workers=args.workers) as ex:
-            # Process in waves so we stop as soon as all buckets hit their targets
             idx = 0
             wave_size = max(32, args.workers * 4)
             while idx < len(cands) and any(bucket_counts[b] < targets[b] for b in targets):
@@ -540,12 +819,16 @@ def main() -> None:
                         (frames_dir / entry["file"]).unlink(missing_ok=True)
                         continue
                     dh = int(entry["dhash"], 16)
-                    if entry["sha256"] in seen_sha or any(_hamming64(dh, prev) <= 4 for prev in seen_dhashes):
+                    cross_dup = any(_hamming64(dh, p) <= CROSS_SPLIT_DHASH_MAX_HAMMING for p in protected_dhashes)
+                    intra_dup = any(_hamming64(dh, prev) <= 4 for prev in seen_dhashes)
+                    if entry["sha256"] in seen_sha or cross_dup or intra_dup:
                         (frames_dir / entry["file"]).unlink(missing_ok=True)
-                        rej["near_duplicate"] += 1
+                        rej["cross_split_near_duplicate" if cross_dup else "near_duplicate"] += 1
                         continue
                     seen_sha.add(entry["sha256"])
                     seen_dhashes.append(dh)
+                    if split_name in ("holdout", "val"):
+                        protected_dhashes.append(dh)
                     accepted.append(entry)
                     bucket_counts[b] += 1
 
@@ -562,20 +845,16 @@ def main() -> None:
         manifest_path.write_text(json.dumps(final_splits[split_name], indent=2) + "\n", encoding="utf-8")
         print(f"Wrote {manifest_path} ({len(accepted)} entries)", flush=True)
 
-    # Verify strict artist & SHA disjointness across splits
-    split_artists = {k: {e["artist"] for e in v if e["artist"]} for k, v in final_splits.items()}
-    split_shas = {k: {e["sha256"] for e in v} for k, v in final_splits.items()}
-    assert split_artists["holdout"].isdisjoint(split_artists["val"])
-    assert split_artists["holdout"].isdisjoint(split_artists["train"])
-    assert split_artists["val"].isdisjoint(split_artists["train"])
-    assert split_shas["holdout"].isdisjoint(split_shas["val"])
-    assert split_shas["holdout"].isdisjoint(split_shas["train"])
-    assert split_shas["val"].isdisjoint(split_shas["train"])
+    # Fail-closed transitive disjointness check across all splits
+    disjoint_info = verify_split_disjointness(final_splits, dhash_max_hamming=CROSS_SPLIT_DHASH_MAX_HAMMING)
+    split_artists = {k: {e["artist"] for e in v if e.get("artist")} for k, v in final_splits.items()}
 
     summary = {
         "source": "deepghs/danbooru2024-sfw",
         "seed": args.seed,
         "num_shards": args.num_shards,
+        "cel_fraction": cel_fraction,
+        "kept_manifests": sorted(kept_manifests.keys()),
         "min_side": args.min_side,
         "max_edge": args.max_edge,
         "min_score": args.min_score,
@@ -586,13 +865,13 @@ def main() -> None:
             k: {
                 "count": len(v),
                 "unique_artists": len(split_artists[k]),
-                "pixiv_fraction": round(sum(1 for e in v if e["pixiv_id"] is not None) / max(len(v), 1), 4),
+                "pixiv_fraction": round(sum(1 for e in v if e.get("pixiv_id") is not None) / max(len(v), 1), 4),
                 "buckets": dict(Counter(e["bucket"] for e in v)),
                 "rejections": dict(rejection_stats[k]),
             }
             for k, v in final_splits.items()
         },
-        "disjointness_verified": True,
+        **disjoint_info,
     }
     summary_path = args.out_dir / "dataset_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

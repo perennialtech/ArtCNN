@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 perennialtech contributors
 # SPDX-License-Identifier: MIT
 
-"""Evaluate clean-still RGB models on held-out frames and compute the Pareto frontier."""
+"""Evaluate clean-still RGB models (2x or native 4x vs chained 2x->2x) on held-out frames and compute the Pareto frontier."""
 
 from __future__ import annotations
 
@@ -21,13 +21,13 @@ from models import ArtCNNRGB
 from perceptual import AlexNetLPIPS, DISTS, find_dists_weights, find_lpips_weights, ssim_map
 
 
-def _load_rgb(path: Path) -> np.ndarray:
+def _load_rgb(path: Path, scale: int = 2) -> np.ndarray:
     bgr = cv2.imread(str(path), cv2.IMREAD_COLOR)
     if bgr is None:
         raise RuntimeError(f"Failed to read image: {path}")
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     h, w, _ = rgb.shape
-    return rgb[: h - (h % 2), : w - (w % 2)]
+    return rgb[: h - (h % scale), : w - (w % scale)]
 
 
 def _paired_bootstrap_ci(diffs: np.ndarray, n_boot: int = 2000, seed: int = 42) -> Dict[str, float]:
@@ -58,7 +58,9 @@ def eval_model(
     device: torch.device,
     lpips_fn: AlexNetLPIPS | None,
     dists_fn: DISTS | None,
+    scale: int = 2,
     classical_interp: int | None = None,
+    chained_2x: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, np.ndarray]]:
     kernels = [("area", cv2.INTER_AREA), ("bicubic", cv2.INTER_CUBIC), ("lanczos4", cv2.INTER_LANCZOS4)]
     per_k: Dict[str, Dict[str, List[float]]] = {k: {"psnr": [], "ssim": [], "lpips": [], "dists": []} for k, _ in kernels}
@@ -73,10 +75,16 @@ def eval_model(
         hr_t = torch.from_numpy(hr.transpose(2, 0, 1).astype(np.float32) / 255.0).unsqueeze(0).to(device)
         img_p, img_s, img_l, img_d = [], [], [], []
         for k_name, interp in kernels:
-            lr = cv2.resize(hr, (w // 2, h // 2), interpolation=interp)
+            lr = cv2.resize(hr, (w // scale, h // scale), interpolation=interp)
             if model is not None:
                 lr_t = torch.from_numpy(lr.transpose(2, 0, 1).astype(np.float32) / 255.0).unsqueeze(0).to(device)
-                pred = model(lr_t).clamp(0.0, 1.0)
+                if chained_2x:
+                    # Realistic 8-bit uint8 rounding between 2x passes, matching Web/src/webgpu.js
+                    mid = model(lr_t).clamp(0.0, 1.0)
+                    mid = torch.round(mid * 255.0) / 255.0
+                    pred = model(mid).clamp(0.0, 1.0)
+                else:
+                    pred = model(lr_t).clamp(0.0, 1.0)
             else:
                 up = cv2.resize(lr, (w, h), interpolation=classical_interp or cv2.INTER_LINEAR)
                 pred = torch.from_numpy(up.transpose(2, 0, 1).astype(np.float32) / 255.0).unsqueeze(0).to(device)
@@ -147,23 +155,33 @@ def eval_model(
     return out, per_img
 
 
+def _model_macs_per_lr_px(model: ArtCNNRGB) -> int:
+    return int(sum(mod.in_channels * mod.out_channels * 9 for mod in model.modules() if isinstance(mod, torch.nn.Conv2d)))
+
+
+def _base_model_key(stem: str) -> str:
+    return stem[:-3] if stem.endswith("_4x") else stem
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ckpt-dir", type=Path, required=True)
     parser.add_argument("--holdout-manifest", type=Path, required=True)
     parser.add_argument("--frames-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--scale", type=int, choices=[2, 4], default=2)
     parser.add_argument("--baseline-dir", type=Path, default=None, help="Optional baseline checkpoint dir for paired CI deltas")
+    parser.add_argument("--chained-2x-dir", type=Path, default=None, help="When --scale 4, evaluate chained 2x->2x models here and compute paired CIs")
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     entries = json.loads(args.holdout_manifest.read_text(encoding="utf-8"))
     items: List[Tuple[np.ndarray, str]] = [
-        (_load_rgb(args.frames_dir / e["file"]), str(e.get("bucket", "default")))
+        (_load_rgb(args.frames_dir / e["file"], scale=args.scale), str(e.get("bucket", "default")))
         for e in entries
         if (args.frames_dir / e["file"]).exists()
     ]
-    print(f"Evaluating on {len(items)} held-out clean RGB frames...", flush=True)
+    print(f"Evaluating ({args.scale}x) on {len(items)} held-out clean RGB frames...", flush=True)
 
     lpips_w = find_lpips_weights()
     lpips_fn = AlexNetLPIPS(*lpips_w).to(device).eval() if lpips_w else None
@@ -173,7 +191,7 @@ def main() -> None:
 
     results = []
     for name, interp in [("Bilinear", cv2.INTER_LINEAR), ("Bicubic", cv2.INTER_CUBIC), ("Lanczos4", cv2.INTER_LANCZOS4)]:
-        m, _ = eval_model(None, items, device, lpips_fn, dists_fn, classical_interp=interp)
+        m, _ = eval_model(None, items, device, lpips_fn, dists_fn, scale=args.scale, classical_interp=interp)
         m["id"] = name
         m["params"] = 0
         m["macs_per_px"] = 0
@@ -181,12 +199,20 @@ def main() -> None:
 
     new_per_img: Dict[str, Dict[str, np.ndarray]] = {}
     for ckpt in sorted(args.ckpt_dir.glob("*.npz")):
+        if ckpt.name.endswith(".stage2_raw.npz"):
+            continue
         model = ArtCNNRGB.from_npz(ckpt).to(device).eval()
-        m, per_img = eval_model(model, items, device, lpips_fn, dists_fn)
+        if model.config.scale != args.scale:
+            print(f"  Skipping {ckpt.name} (scale={model.config.scale}x != requested {args.scale}x)", flush=True)
+            continue
+        m, per_img = eval_model(model, items, device, lpips_fn, dists_fn, scale=args.scale)
         params = sum(p.numel() for p in model.parameters())
-        macs = sum(mod.in_channels * mod.out_channels * 9 for mod in model.modules() if isinstance(mod, torch.nn.Conv2d))
+        macs = _model_macs_per_lr_px(model)
         m["id"] = ckpt.stem
         m["arch"] = model.config.arch_name()
+        m["scale"] = int(model.config.scale)
+        if hasattr(model.config, "skip_mode"):
+            m["skip_mode"] = str(model.config.skip_mode)
         m["params"] = int(params)
         m["macs_per_px"] = int(macs)
         results.append(m)
@@ -204,15 +230,19 @@ def main() -> None:
         )
         r["pareto_optimal"] = not dominated
 
-    payload: Dict[str, Any] = {"frames": len(items), "models": results}
+    payload: Dict[str, Any] = {"scale": args.scale, "frames": len(items), "models": results}
 
     if args.baseline_dir is not None and args.baseline_dir.is_dir():
         print(f"\nEvaluating baseline checkpoints in {args.baseline_dir} for paired comparisons...", flush=True)
         baselines: Dict[str, Any] = {}
         paired: Dict[str, Any] = {}
         for bckpt in sorted(args.baseline_dir.glob("*.npz")):
+            if bckpt.name.endswith(".stage2_raw.npz"):
+                continue
             model = ArtCNNRGB.from_npz(bckpt).to(device).eval()
-            bm, b_per_img = eval_model(model, items, device, lpips_fn, dists_fn)
+            if model.config.scale != args.scale:
+                continue
+            bm, b_per_img = eval_model(model, items, device, lpips_fn, dists_fn, scale=args.scale)
             baselines[bckpt.stem] = bm
             if bckpt.stem in new_per_img:
                 n_per_img = new_per_img[bckpt.stem]
@@ -229,6 +259,55 @@ def main() -> None:
                 )
         payload["baseline_models"] = baselines
         payload["paired_vs_baseline"] = paired
+
+    if args.scale == 4 and args.chained_2x_dir is not None and args.chained_2x_dir.is_dir():
+        print(f"\nEvaluating chained 2x->2x checkpoints in {args.chained_2x_dir} (with uint8 rounding between passes)...", flush=True)
+        chained_models: Dict[str, Any] = {}
+        chained_per_img: Dict[str, Dict[str, np.ndarray]] = {}
+        for cckpt in sorted(args.chained_2x_dir.glob("*.npz")):
+            if cckpt.name.endswith(".stage2_raw.npz"):
+                continue
+            model = ArtCNNRGB.from_npz(cckpt).to(device).eval()
+            if model.config.scale != 2:
+                continue
+            cm, c_per_img = eval_model(model, items, device, lpips_fn, dists_fn, scale=4, chained_2x=True)
+            params = sum(p.numel() for p in model.parameters())
+            # Pass 1 runs at 1x LR (1 * macs_2x), Pass 2 runs at 2x LR (4 * macs_2x) => 5 * macs_2x per LR pixel
+            macs_chained = 5 * _model_macs_per_lr_px(model)
+            cm["id"] = f"{cckpt.stem}_chained2x"
+            cm["arch"] = model.config.arch_name()
+            cm["params"] = int(params)
+            cm["macs_per_px"] = int(macs_chained)
+            chained_models[cckpt.stem] = cm
+            chained_per_img[cckpt.stem] = c_per_img
+            lp_s = f" LPIPS={cm['mean_lpips']:.5f}" if "mean_lpips" in cm else ""
+            ds_s = f" DISTS={cm['mean_dists']:.5f}" if "mean_dists" in cm else ""
+            print(
+                f"  [chained 2x->2x] {cckpt.stem}: params={params:,} macs/px={macs_chained:,} "
+                f"PSNR={cm['mean_psnr']:.3f} SSIM={cm['mean_ssim']:.5f}{lp_s}{ds_s}",
+                flush=True,
+            )
+
+        paired_4x: Dict[str, Any] = {}
+        for native_stem, n_per_img in new_per_img.items():
+            base_key = _base_model_key(native_stem)
+            match_key = native_stem if native_stem in chained_per_img else (base_key if base_key in chained_per_img else None)
+            if match_key is None:
+                continue
+            c_per_img = chained_per_img[match_key]
+            paired_4x[f"{native_stem}_vs_{match_key}_chained2x"] = {
+                metric: _paired_bootstrap_ci(n_per_img[metric] - c_per_img[metric])
+                for metric in n_per_img
+                if metric in c_per_img
+            }
+            dp = paired_4x[f"{native_stem}_vs_{match_key}_chained2x"]["psnr"]
+            print(
+                f"  paired ({native_stem} - {match_key} chained 2x->2x): PSNR {dp['mean_delta']:+.3f} dB "
+                f"(95% CI [{dp['ci95_lo']:+.3f}, {dp['ci95_hi']:+.3f}], p={dp['p_value']:.4f})",
+                flush=True,
+            )
+        payload["chained_2x_models"] = chained_models
+        payload["paired_native_4x_vs_chained_2x"] = paired_4x
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")

@@ -11,7 +11,17 @@ import { WebGPUUpscaler } from "./webgpu.js";
 export { CpuUpscaler } from "./cpu.js";
 export { WebGPUUpscaler } from "./webgpu.js";
 export { planTiles } from "./tiling.js";
-export { bilinear2xPlane, bilinear2xRgba, float16ToFloat32, rgbaToPlanarRgb } from "./color.js";
+export {
+  bilinear2xPlane,
+  bilinear2xRgba,
+  bilinearUpscalePlane,
+  bilinearUpscaleRgba,
+  catmullRomUpscalePlane,
+  catmullRomUpscaleRgba,
+  catmullRomWeights,
+  float16ToFloat32,
+  rgbaToPlanarRgb,
+} from "./color.js";
 
 let _supportPromise = null;
 

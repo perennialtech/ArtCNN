@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
@@ -12,7 +13,6 @@ from typing import Any, Dict, List, Tuple
 
 import numpy as np
 
-from dataclasses import dataclass
 
 @dataclass
 class ArtCNNRGBConfig:
@@ -24,6 +24,7 @@ class ArtCNNRGBConfig:
     activation: str = "prelu"
     leaky_slope: float = 0.1
     input_skip: bool = True
+    skip_mode: str = "bilinear"
 
     def arch_name(self) -> str:
         prefix = "C" if self.family == "c" else "R"
@@ -87,6 +88,18 @@ def export_npz_to_webgpu(
     model_name = name or ckpt_path.stem
     with np.load(ckpt_path) as data:
         cfg = ArtCNNRGBConfig(**json.loads(str(data["config"].item())))
+        if cfg.scale not in (2, 4):
+            raise ValueError(f"Unsupported scale {cfg.scale} in {ckpt_path}; expected 2 or 4.")
+        if cfg.skip_mode not in ("bilinear", "catmull_rom"):
+            raise ValueError(f"Unsupported skip_mode {cfg.skip_mode!r} in {ckpt_path}.")
+
+        expected_feat_out = cfg.in_channels * cfg.scale * cfg.scale
+        feat_w = data["features.W"]
+        if feat_w.shape[0] != expected_feat_out:
+            raise ValueError(
+                f"features.W output channels {feat_w.shape[0]} != expected {expected_feat_out} for scale={cfg.scale}"
+            )
+
         raw_layers: List[Tuple[str, str, str, np.ndarray, np.ndarray, List[float] | None, bool]] = []
 
         raw_layers.append(("conv0", "entry", "none", data["conv0.W"], data["conv0.b"], None, False))
@@ -110,7 +123,7 @@ def export_npz_to_webgpu(
                 )
 
         raw_layers.append(("mix_global", "mix_global", "none", data["mix_global.W"], data["mix_global.b"], None, False))
-        raw_layers.append(("features", "features_d2s", "none", data["features.W"], data["features.b"], None, False))
+        raw_layers.append(("features", "features_d2s", "none", feat_w, data["features.b"], None, False))
 
     chunks_f32: List[bytes] = []
     chunks_f16: List[bytes] = []
@@ -164,6 +177,7 @@ def export_npz_to_webgpu(
         "activation": cfg.activation,
         "leaky_slope": float(cfg.leaky_slope),
         "input_skip": bool(cfg.input_skip),
+        "skip_mode": cfg.skip_mode,
         "weights_file": weights_filename or f"{model_name}.bin",
         "weights_bytes": len(binary_f32),
         "weights_sha256": hashlib.sha256(binary_f32).hexdigest(),
