@@ -258,7 +258,7 @@ def main() -> None:
     train_paths, train_weights = load_manifest_paths(
         args.train_manifest, args.train_frames, exclude_group=args.exclude_group
     )
-    use_lazy = args.lazy or len(train_paths) > 800
+    use_lazy = args.lazy
     if use_lazy:
         print(f"Using LazyCleanPatchDataset over {len(train_paths)} train PNGs, {len(val_frames)} val frames on {device}", flush=True)
         ds: Dataset = LazyCleanPatchDataset(train_paths, train_weights, args.patch, args.steps, args.batch, args.seed)
@@ -332,6 +332,10 @@ def main() -> None:
             decay = min(0.995, (1.0 + step) / (10.0 + step))
             for k, v in model.state_dict().items():
                 ema_state[k].mul_(decay).add_(v, alpha=1.0 - decay)
+
+        if step % 500 == 0 and step % args.eval_every != 0 and step != args.steps:
+            dt = time.time() - t0
+            print(f"[{cfg.arch_name()}] step {step}/{args.steps} ({dt:.1f}s, {step/max(dt,1e-6):.1f} it/s) loss={loss.item():.4f}", flush=True)
 
         if step % args.eval_every == 0 or step == args.steps:
             saved = {k: v.clone() for k, v in model.state_dict().items()}
