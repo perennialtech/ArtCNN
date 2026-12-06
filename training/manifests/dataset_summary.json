@@ -1,13 +1,18 @@
 {
   "source": "deepghs/danbooru2024-sfw",
   "seed": 42,
-  "num_shards": 80,
+  "num_shards": 240,
+  "cel_fraction": 0.3,
+  "kept_manifests": [
+    "holdout",
+    "val"
+  ],
   "min_side": 1024,
   "max_edge": 2048,
   "min_score": 10,
   "max_blockiness": 1.12,
   "min_hf_ratio": 0.45,
-  "elapsed_sec": 1149.0,
+  "elapsed_sec": 4856.3,
   "splits": {
     "holdout": {
       "count": 121,
@@ -18,13 +23,7 @@
         "cel_flat": 21,
         "painterly_scenic": 50
       },
-      "rejections": {
-        "too_small_decoded": 16,
-        "low_chroma": 11,
-        "too_large_bytes": 4,
-        "transparent_alpha": 44,
-        "jpeg_blockiness": 3
-      }
+      "rejections": {}
     },
     "val": {
       "count": 48,
@@ -35,30 +34,30 @@
         "cel_flat": 8,
         "painterly_scenic": 20
       },
-      "rejections": {
-        "too_small_decoded": 9,
-        "low_chroma": 3,
-        "transparent_alpha": 18
-      }
+      "rejections": {}
     },
     "train": {
-      "count": 2085,
-      "unique_artists": 1701,
-      "pixiv_fraction": 0.7942,
+      "count": 5643,
+      "unique_artists": 3940,
+      "pixiv_fraction": 0.7188,
       "buckets": {
-        "cel_flat": 285,
-        "standard": 1200,
-        "painterly_scenic": 600
+        "cel_flat": 1443,
+        "standard": 2400,
+        "painterly_scenic": 1800
       },
       "rejections": {
-        "too_small_decoded": 224,
-        "low_chroma": 149,
-        "transparent_alpha": 589,
-        "jpeg_blockiness": 35,
-        "too_large_bytes": 25,
-        "missing_in_shard_index": 5
+        "too_small_decoded": 670,
+        "transparent_alpha": 2508,
+        "low_chroma": 345,
+        "too_large_bytes": 83,
+        "jpeg_blockiness": 138,
+        "missing_in_shard_index": 31,
+        "near_duplicate": 17,
+        "too_flat": 1
       }
     }
   },
-  "disjointness_verified": true
+  "disjointness_verified": true,
+  "dhash_max_hamming_excluded": 6,
+  "min_cross_split_dhash_hamming": 8
 }

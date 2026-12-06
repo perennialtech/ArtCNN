@@ -236,18 +236,168 @@ ${resAddStmt}    outBuf[p * planeStride + outPix] = ${act};
 }
 
 /**
- * Fused final pass for RGB 2x PixelShuffle:
+ * Fused final pass for RGB 2x or 4x PixelShuffle:
  *   1. Loads (mix_global + conv0_skip) into shared memory
- *   2. Runs F -> 12 (3 vec4s: R_2x2, G_2x2, B_2x2) 3x3 conv
- *   3. Adds optional 2x bilinear RGB skip from srcTex, preserves alpha, and writes 2x2 RGBA pixels.
+ *   2. Runs F -> 12 (2x: 3 vec4s) or F -> 48 (4x: 12 vec4s) 3x3 conv
+ *   3. Adds optional bilinear or Catmull-Rom RGB skip from srcTex, preserves alpha,
+ *      and writes scale x scale RGBA pixels.
  */
-export function buildFinalD2SRgbOutShader({ cInV4, inputSkip = true, useF16 = false }) {
+export function buildFinalD2SRgbOutShader({
+  cInV4,
+  scale = 2,
+  inputSkip = true,
+  skipMode = "bilinear",
+  useF16 = false,
+}) {
+  if (scale !== 2 && scale !== 4) {
+    throw new Error(`Unsupported scale: ${scale}. Expected 2 or 4.`);
+  }
+  if (skipMode !== "bilinear" && skipMode !== "catmull_rom") {
+    throw new Error(`Unsupported skipMode: ${skipMode}. Expected "bilinear" or "catmull_rom".`);
+  }
   const t = types(useF16);
   const sharedElems = TILE_AREA * cInV4;
   const skipExpr = inputSkip ? " + baseRgba.rgb" : "";
   const cast3 = useF16
     ? "vec3<f32>(f32(rVal), f32(gVal), f32(bVal))"
     : "vec3<f32>(rVal, gVal, bVal)";
+  const invScaleLit = scale === 4 ? "0.25" : "0.5";
+
+  const samplerBinding =
+    skipMode === "bilinear" ? "@group(0) @binding(5) var linSampler: sampler;\n" : "";
+
+  const skipHelpers =
+    skipMode === "catmull_rom"
+      ? `fn catmullRomWeights(t: f32) -> vec4<f32> {
+  let t2 = t * t;
+  let t3 = t2 * t;
+  return vec4<f32>(
+    -0.5 * t3 + t2 - 0.5 * t,
+    1.5 * t3 - 2.5 * t2 + 1.0,
+    -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+    0.5 * t3 - 0.5 * t2,
+  );
+}
+
+fn sampleCatmullRomRow(y: i32, x0: i32, x1: i32, x2: i32, x3: i32, wx: vec4<f32>) -> vec4<f32> {
+  return
+    textureLoad(srcTex, vec2<i32>(x0, y), 0) * wx.x +
+    textureLoad(srcTex, vec2<i32>(x1, y), 0) * wx.y +
+    textureLoad(srcTex, vec2<i32>(x2, y), 0) * wx.z +
+    textureLoad(srcTex, vec2<i32>(x3, y), 0) * wx.w;
+}
+
+fn sampleCatmullRom(ox: u32, oy: u32) -> vec4<f32> {
+  let u = (f32(ox) + 0.5) * ${invScaleLit} - 0.5;
+  let v = (f32(oy) + 0.5) * ${invScaleLit} - 0.5;
+  let ix = i32(floor(u));
+  let iy = i32(floor(v));
+  let wx = catmullRomWeights(u - f32(ix));
+  let wy = catmullRomWeights(v - f32(iy));
+  let maxX = i32(dims.width) - 1;
+  let maxY = i32(dims.height) - 1;
+  let x0 = clamp(ix - 1, 0, maxX);
+  let x1 = clamp(ix, 0, maxX);
+  let x2 = clamp(ix + 1, 0, maxX);
+  let x3 = clamp(ix + 2, 0, maxX);
+  let y0 = clamp(iy - 1, 0, maxY);
+  let y1 = clamp(iy, 0, maxY);
+  let y2 = clamp(iy + 1, 0, maxY);
+  let y3 = clamp(iy + 2, 0, maxY);
+  return
+    sampleCatmullRomRow(y0, x0, x1, x2, x3, wx) * wy.x +
+    sampleCatmullRomRow(y1, x0, x1, x2, x3, wx) * wy.y +
+    sampleCatmullRomRow(y2, x0, x1, x2, x3, wx) * wy.z +
+    sampleCatmullRomRow(y3, x0, x1, x2, x3, wx) * wy.w;
+}
+
+fn writeSubpixel(ox: u32, oy: u32, rVal: ${t.F}, gVal: ${t.F}, bVal: ${t.F}, invOutSize: vec2<f32>) {
+  let _unused = invOutSize;
+  let baseRgba = sampleCatmullRom(ox, oy);
+  let resRgb = ${cast3};
+  let rgbOut = clamp(resRgb${skipExpr}, vec3<f32>(0.0), vec3<f32>(1.0));
+  let aOut = clamp(baseRgba.a, 0.0, 1.0);
+  textureStore(outTex, vec2<i32>(i32(ox), i32(oy)), vec4<f32>(rgbOut, aOut));
+}`
+      : `fn writeSubpixel(ox: u32, oy: u32, rVal: ${t.F}, gVal: ${t.F}, bVal: ${t.F}, invOutSize: vec2<f32>) {
+  let uv = (vec2<f32>(f32(ox), f32(oy)) + vec2<f32>(0.5, 0.5)) * invOutSize;
+  let baseRgba = textureSampleLevel(srcTex, linSampler, uv, 0.0);
+  let resRgb = ${cast3};
+  let rgbOut = clamp(resRgb${skipExpr}, vec3<f32>(0.0), vec3<f32>(1.0));
+  textureStore(outTex, vec2<i32>(i32(ox), i32(oy)), vec4<f32>(rgbOut, baseRgba.a));
+}`;
+
+  const convAndWriteBody =
+    scale === 2
+      ? `  var acc0 = params[0];
+  var acc1 = params[1];
+  var acc2 = params[2];
+  let strideP = C_IN_V4 * 36u;
+  let b0 = 3u;
+  let b1 = 3u + strideP;
+  let b2 = 3u + strideP * 2u;
+
+  for (var z = 0u; z < C_IN_V4; z++) {
+    let zTile = z * TILE_AREA;
+    let zOff = z * 36u;
+    for (var ky = 0u; ky < 3u; ky++) {
+      let rowBase = zTile + (lid.y + ky) * TILE_W + lid.x;
+      for (var kx = 0u; kx < 3u; kx++) {
+        let v = tile[rowBase + kx];
+        let kOff = zOff + (ky * 3u + kx) * 4u;
+        let m0 = ${t.M4}(params[b0 + kOff], params[b0 + kOff + 1u], params[b0 + kOff + 2u], params[b0 + kOff + 3u]);
+        let m1 = ${t.M4}(params[b1 + kOff], params[b1 + kOff + 1u], params[b1 + kOff + 2u], params[b1 + kOff + 3u]);
+        let m2 = ${t.M4}(params[b2 + kOff], params[b2 + kOff + 1u], params[b2 + kOff + 2u], params[b2 + kOff + 3u]);
+        acc0 += m0 * v;
+        acc1 += m1 * v;
+        acc2 += m2 * v;
+      }
+    }
+  }
+
+  let ox = gid.x * 2u;
+  let oy = gid.y * 2u;
+  let invOutSize = vec2<f32>(1.0 / f32(dims.width * 2u), 1.0 / f32(dims.height * 2u));
+  writeSubpixel(ox, oy, acc0.x, acc1.x, acc2.x, invOutSize);
+  writeSubpixel(ox + 1u, oy, acc0.y, acc1.y, acc2.y, invOutSize);
+  writeSubpixel(ox, oy + 1u, acc0.z, acc1.z, acc2.z, invOutSize);
+  writeSubpixel(ox + 1u, oy + 1u, acc0.w, acc1.w, acc2.w, invOutSize);`
+      : `  var acc = array<${t.V4}, 12>(
+    params[0], params[1], params[2], params[3],
+    params[4], params[5], params[6], params[7],
+    params[8], params[9], params[10], params[11],
+  );
+  let strideP = C_IN_V4 * 36u;
+
+  for (var z = 0u; z < C_IN_V4; z++) {
+    let zTile = z * TILE_AREA;
+    let zOff = z * 36u;
+    for (var ky = 0u; ky < 3u; ky++) {
+      let rowBase = zTile + (lid.y + ky) * TILE_W + lid.x;
+      for (var kx = 0u; kx < 3u; kx++) {
+        let v = tile[rowBase + kx];
+        let kOff = zOff + (ky * 3u + kx) * 4u;
+        for (var p = 0u; p < 12u; p++) {
+          let pOff = 12u + p * strideP + kOff;
+          let m = ${t.M4}(params[pOff], params[pOff + 1u], params[pOff + 2u], params[pOff + 3u]);
+          acc[p] += m * v;
+        }
+      }
+    }
+  }
+
+  let ox = gid.x * 4u;
+  let oy = gid.y * 4u;
+  let invOutSize = vec2<f32>(1.0 / f32(dims.width * 4u), 1.0 / f32(dims.height * 4u));
+  for (var dy = 0u; dy < 4u; dy++) {
+    let rRow = acc[dy];
+    let gRow = acc[4u + dy];
+    let bRow = acc[8u + dy];
+    writeSubpixel(ox, oy + dy, rRow.x, gRow.x, bRow.x, invOutSize);
+    writeSubpixel(ox + 1u, oy + dy, rRow.y, gRow.y, bRow.y, invOutSize);
+    writeSubpixel(ox + 2u, oy + dy, rRow.z, gRow.z, bRow.z, invOutSize);
+    writeSubpixel(ox + 3u, oy + dy, rRow.w, gRow.w, bRow.w, invOutSize);
+  }`;
 
   return /* wgsl */ `${t.enable}
 struct Dims {
@@ -265,18 +415,11 @@ const TILE_AREA: u32 = ${TILE_AREA}u;
 @group(0) @binding(2) var<storage, read> skipBuf: array<${t.V4}>;
 @group(0) @binding(3) var<storage, read> params: array<${t.V4}>;
 @group(0) @binding(4) var srcTex: texture_2d<f32>;
-@group(0) @binding(5) var linSampler: sampler;
-@group(0) @binding(6) var outTex: texture_storage_2d<rgba8unorm, write>;
+${samplerBinding}@group(0) @binding(6) var outTex: texture_storage_2d<rgba8unorm, write>;
 
 var<workgroup> tile: array<${t.V4}, ${sharedElems}>;
 
-fn writeSubpixel(ox: u32, oy: u32, rVal: ${t.F}, gVal: ${t.F}, bVal: ${t.F}, invOutSize: vec2<f32>) {
-  let uv = (vec2<f32>(f32(ox), f32(oy)) + vec2<f32>(0.5, 0.5)) * invOutSize;
-  let baseRgba = textureSampleLevel(srcTex, linSampler, uv, 0.0);
-  let resRgb = ${cast3};
-  let rgbOut = clamp(resRgb${skipExpr}, vec3<f32>(0.0), vec3<f32>(1.0));
-  textureStore(outTex, vec2<i32>(i32(ox), i32(oy)), vec4<f32>(rgbOut, baseRgba.a));
-}
+${skipHelpers}
 
 @compute @workgroup_size(${WG_X}, ${WG_Y})
 fn main(
@@ -309,46 +452,14 @@ fn main(
     return;
   }
 
-  var acc0 = params[0];
-  var acc1 = params[1];
-  var acc2 = params[2];
-  let strideP = C_IN_V4 * 36u;
-  let b0 = 3u;
-  let b1 = 3u + strideP;
-  let b2 = 3u + strideP * 2u;
-
-  for (var z = 0u; z < C_IN_V4; z++) {
-    let zTile = z * TILE_AREA;
-    let zOff = z * 36u;
-    for (var ky = 0u; ky < 3u; ky++) {
-      let rowBase = zTile + (lid.y + ky) * TILE_W + lid.x;
-      for (var kx = 0u; kx < 3u; kx++) {
-        let v = tile[rowBase + kx];
-        let kOff = zOff + (ky * 3u + kx) * 4u;
-        let m0 = ${t.M4}(params[b0 + kOff], params[b0 + kOff + 1u], params[b0 + kOff + 2u], params[b0 + kOff + 3u]);
-        let m1 = ${t.M4}(params[b1 + kOff], params[b1 + kOff + 1u], params[b1 + kOff + 2u], params[b1 + kOff + 3u]);
-        let m2 = ${t.M4}(params[b2 + kOff], params[b2 + kOff + 1u], params[b2 + kOff + 2u], params[b2 + kOff + 3u]);
-        acc0 += m0 * v;
-        acc1 += m1 * v;
-        acc2 += m2 * v;
-      }
-    }
-  }
-
-  let ox = gid.x * 2u;
-  let oy = gid.y * 2u;
-  let invOutSize = vec2<f32>(1.0 / f32(dims.width * 2u), 1.0 / f32(dims.height * 2u));
-  writeSubpixel(ox, oy, acc0.x, acc1.x, acc2.x, invOutSize);
-  writeSubpixel(ox + 1u, oy, acc0.y, acc1.y, acc2.y, invOutSize);
-  writeSubpixel(ox, oy + 1u, acc0.z, acc1.z, acc2.z, invOutSize);
-  writeSubpixel(ox + 1u, oy + 1u, acc0.w, acc1.w, acc2.w, invOutSize);
+${convAndWriteBody}
 }
 `;
 }
 
 /**
- * Fullscreen render shader that displays either ArtCNN 2x output or a live split
- * comparison against bilinear 2x of the source texture.
+ * Fullscreen render shader that displays either ArtCNN output or a live split
+ * comparison against bilinear upscale of the source texture.
  */
 export function buildPresentShader() {
   return /* wgsl */ `

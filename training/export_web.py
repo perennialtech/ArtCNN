@@ -14,9 +14,10 @@ from webgpu_export import write_webgpu_bundle
 
 DEFAULT_CATALOG: List[Tuple[str, str, str, str]] = [
     ("ArtCNN_C3F8_Clean", "C3F8 Clean", "Ultra-lightweight 2x clean RGB upscaler for low-power GPUs and CPU fallback", "ArtCNN_C3F8_Clean.npz"),
-    ("ArtCNN_C4F16_Clean", "C4F16 Clean", "Fast 2x clean RGB upscaler for crisp lineart and everyday stills", "ArtCNN_C4F16_Clean.npz"),
     ("ArtCNN_C4F32_Clean", "C4F32 Clean", "Balanced 32-channel 2x clean RGB upscaler with sharper fine detail", "ArtCNN_C4F32_Clean.npz"),
     ("ArtCNN_R6F48_Clean", "R6F48 Clean", "Maximum-quality 2x clean RGB residual upscaler for still illustrations", "ArtCNN_R6F48_Clean.npz"),
+    ("ArtCNN_C3F8_Clean_4x", "C3F8 Clean 4x", "Ultra-lightweight native 4x clean RGB upscaler for fast single-pass 4x", "ArtCNN_C3F8_Clean_4x.npz"),
+    ("ArtCNN_C4F32_Clean_4x", "C4F32 Clean 4x", "High-detail native 4x clean RGB upscaler for single-pass 4x stills", "ArtCNN_C4F32_Clean_4x.npz"),
 ]
 
 
@@ -39,6 +40,8 @@ def export_catalog(ckpt_dir: Path, output_dir: Path, pareto_json: Path | None = 
             "description": description,
             "family": manifest["family"],
             "architecture": manifest["architecture"],
+            "scale": manifest["scale"],
+            "skip_mode": manifest["skip_mode"],
             "receptive_radius": manifest["receptive_radius"],
             "manifest": json_path.name,
             "weights": bin_path.name,

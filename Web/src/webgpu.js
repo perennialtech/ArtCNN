@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Overlap-tiled WebGPU ArtCNN clean-still RGB upscaler (2x and 4x).
- * Supports both core f32 and `shader-f16` half-precision pipelines.
+ * Overlap-tiled WebGPU ArtCNN clean-still RGB upscaler (2x and native/chained 4x).
+ * Supports both core f32 and `shader-f16` half-precision pipelines,
+ * bilinear and Catmull-Rom skip paths, and pipelined on-GPU tile stitching.
  */
 
 import {
@@ -46,6 +47,16 @@ function cropRgba(rgba, width, sx, sy, sw, sh) {
   return out;
 }
 
+function destroyTileEntry(entry) {
+  entry.srcTex.destroy();
+  entry.outTex.destroy();
+  entry.readbackBuf?.destroy();
+  entry.skipBuf.destroy();
+  entry.bufA.destroy();
+  entry.bufB.destroy();
+  entry.bufC.destroy();
+}
+
 export class WebGPUUpscaler {
   constructor(device, model, pipelines, weightBuffers, useF16) {
     this.backend = "webgpu";
@@ -53,6 +64,8 @@ export class WebGPUUpscaler {
     this.device = device;
     this.model = model;
     this._useF16 = useF16;
+    this._modelScale = model.manifest.scale || 2;
+    this._skipMode = model.manifest.skip_mode || "bilinear";
     this._pipelines = pipelines;
     this._weightBuffers = weightBuffers;
     this._sampler = device.createSampler({
@@ -72,9 +85,7 @@ export class WebGPUUpscaler {
     this._presentModule = device.createShaderModule({ code: buildPresentShader() });
     this._presentPipelines = new Map();
     this._canvasContexts = new WeakMap();
-    this._tileW = 0;
-    this._tileH = 0;
-    this._tileResources = null;
+    this._tileCache = new Map();
     this._presentSrcTex = null;
     this._presentUpTex = null;
     this._presentW = 0;
@@ -100,7 +111,14 @@ export class WebGPUUpscaler {
         if (wantF16 && !adapter.features.has("shader-f16")) {
           throw new Error("This WebGPU adapter does not support shader-f16 for FP16 weights.");
         }
-        return adapter.requestDevice(wantF16 ? { requiredFeatures: ["shader-f16"] } : undefined);
+        const desc = {};
+        if (wantF16) desc.requiredFeatures = ["shader-f16"];
+        if (adapter.limits?.maxComputeWorkgroupStorageSize > 16384) {
+          desc.requiredLimits = {
+            maxComputeWorkgroupStorageSize: Math.min(adapter.limits.maxComputeWorkgroupStorageSize, 32768),
+          };
+        }
+        return adapter.requestDevice(Object.keys(desc).length ? desc : undefined);
       })());
 
     if (wantF16 && !device.features.has("shader-f16")) {
@@ -108,6 +126,8 @@ export class WebGPUUpscaler {
     }
 
     const { manifest, weights } = model;
+    const modelScale = manifest.scale || 2;
+    const skipMode = manifest.skip_mode || "bilinear";
     const rawBytes = new Uint8Array(weights.buffer, weights.byteOffset, weights.byteLength);
     const layerPipelines = [];
     const weightBuffers = [];
@@ -135,7 +155,9 @@ export class WebGPUUpscaler {
       } else if (layer.role === "features_d2s") {
         code = buildFinalD2SRgbOutShader({
           cInV4: layer.c_in / 4,
+          scale: modelScale,
           inputSkip: manifest.input_skip,
+          skipMode,
           useF16: wantF16,
         });
       } else {
@@ -164,12 +186,15 @@ export class WebGPUUpscaler {
     return new WebGPUUpscaler(device, model, { layers: layerPipelines }, weightBuffers, wantF16);
   }
 
-  _ensureTileSize(width, height) {
-    if (this._tileResources && this._tileW === width && this._tileH === height) {
-      return;
+  _getTileResources(width, height) {
+    const key = `${width}x${height}`;
+    const existing = this._tileCache.get(key);
+    if (existing) {
+      return existing;
     }
-    this._releaseTileResources();
+
     const device = this.device;
+    const modelScale = this._modelScale;
     const filtersV4 = this.model.manifest.filters / 4;
     const vec4Bytes = this._useF16 ? 8 : 16;
     const featBytes = width * height * filtersV4 * vec4Bytes;
@@ -180,23 +205,15 @@ export class WebGPUUpscaler {
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
     });
     const outTex = device.createTexture({
-      size: [width * 2, height * 2, 1],
+      size: [width * modelScale, height * modelScale, 1],
       format: "rgba8unorm",
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
-    });
-
-    const bytesPerRow = Math.ceil((width * 2 * 4) / 256) * 256;
-    const readbackBuf = device.createBuffer({
-      size: bytesPerRow * height * 2,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
 
     const skipBuf = device.createBuffer({ size: featBytes, usage: GPUBufferUsage.STORAGE });
     const bufA = device.createBuffer({ size: featBytes, usage: GPUBufferUsage.STORAGE });
     const bufB = device.createBuffer({ size: featBytes, usage: GPUBufferUsage.STORAGE });
     const bufC = device.createBuffer({ size: featBytes, usage: GPUBufferUsage.STORAGE });
-
-    device.queue.writeBuffer(this._dimsBuffer, 0, new Uint32Array([width, height, 0, 0]));
 
     const layerBindGroups = [];
     const layers = this.model.manifest.layers;
@@ -249,18 +266,21 @@ export class WebGPUUpscaler {
         );
         curBuf = nextBuf;
       } else if (layer.role === "features_d2s") {
+        const entries = [
+          { binding: 0, resource: { buffer: this._dimsBuffer } },
+          { binding: 1, resource: { buffer: curBuf } },
+          { binding: 2, resource: { buffer: skipBuf } },
+          { binding: 3, resource: { buffer: this._weightBuffers[i] } },
+          { binding: 4, resource: srcTex.createView() },
+          { binding: 6, resource: outTex.createView() },
+        ];
+        if (this._skipMode === "bilinear") {
+          entries.push({ binding: 5, resource: this._sampler });
+        }
         layerBindGroups.push(
           device.createBindGroup({
             layout: pipeline.getBindGroupLayout(0),
-            entries: [
-              { binding: 0, resource: { buffer: this._dimsBuffer } },
-              { binding: 1, resource: { buffer: curBuf } },
-              { binding: 2, resource: { buffer: skipBuf } },
-              { binding: 3, resource: { buffer: this._weightBuffers[i] } },
-              { binding: 4, resource: srcTex.createView() },
-              { binding: 5, resource: this._sampler },
-              { binding: 6, resource: outTex.createView() },
-            ],
+            entries,
           }),
         );
       } else {
@@ -280,90 +300,179 @@ export class WebGPUUpscaler {
       }
     }
 
-    this._tileW = width;
-    this._tileH = height;
-    this._tileResources = {
+    const entry = {
+      width,
+      height,
       srcTex,
       outTex,
-      readbackBuf,
-      bytesPerRow,
+      readbackBuf: null,
+      bytesPerRow: Math.ceil((width * modelScale * 4) / 256) * 256,
       skipBuf,
       bufA,
       bufB,
       bufC,
       layerBindGroups,
     };
+
+    // Keep cache bounded (at most 4 unique tile shapes per grid).
+    if (this._tileCache.size >= 8) {
+      const oldestKey = this._tileCache.keys().next().value;
+      destroyTileEntry(this._tileCache.get(oldestKey));
+      this._tileCache.delete(oldestKey);
+    }
+    this._tileCache.set(key, entry);
+    return entry;
   }
 
-  async _runTile2x(tileRgba, width, height) {
-    this._ensureTileSize(width, height);
-    const { srcTex, outTex, readbackBuf, bytesPerRow, layerBindGroups } = this._tileResources;
+  _encodeTileCompute(encoder, tileRes, width, height) {
+    const pass = encoder.beginComputePass();
+    const gx = Math.ceil(width / WG_X);
+    const gy = Math.ceil(height / WG_Y);
+    const layers = this._pipelines.layers;
+    const bindGroups = tileRes.layerBindGroups;
+    for (let i = 0; i < layers.length; i++) {
+      pass.setPipeline(layers[i]);
+      pass.setBindGroup(0, bindGroups[i]);
+      pass.dispatchWorkgroups(gx, gy);
+    }
+    pass.end();
+  }
 
+  async _runTileReadback(tileRgba, width, height) {
+    const modelScale = this._modelScale;
+    const outW = width * modelScale;
+    const outH = height * modelScale;
+    const tileRes = this._getTileResources(width, height);
+
+    if (!tileRes.readbackBuf) {
+      tileRes.readbackBuf = this.device.createBuffer({
+        size: tileRes.bytesPerRow * outH,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+    }
+
+    this.device.queue.writeBuffer(this._dimsBuffer, 0, new Uint32Array([width, height, 0, 0]));
     this.device.queue.writeTexture(
-      { texture: srcTex },
+      { texture: tileRes.srcTex },
       tileRgba,
       { bytesPerRow: width * 4, rowsPerImage: height },
       [width, height, 1],
     );
 
     const encoder = this.device.createCommandEncoder();
-    const pass = encoder.beginComputePass();
-    const gx = Math.ceil(width / WG_X);
-    const gy = Math.ceil(height / WG_Y);
-
-    for (let i = 0; i < this._pipelines.layers.length; i++) {
-      pass.setPipeline(this._pipelines.layers[i]);
-      pass.setBindGroup(0, layerBindGroups[i]);
-      pass.dispatchWorkgroups(gx, gy);
-    }
-    pass.end();
-
+    this._encodeTileCompute(encoder, tileRes, width, height);
     encoder.copyTextureToBuffer(
-      { texture: outTex },
-      { buffer: readbackBuf, bytesPerRow, rowsPerImage: height * 2 },
-      [width * 2, height * 2, 1],
+      { texture: tileRes.outTex },
+      { buffer: tileRes.readbackBuf, bytesPerRow: tileRes.bytesPerRow, rowsPerImage: outH },
+      [outW, outH, 1],
     );
     this.device.queue.submit([encoder.finish()]);
 
-    await readbackBuf.mapAsync(GPUMapMode.READ);
-    const mapped = new Uint8Array(readbackBuf.getMappedRange());
-    const outW = width * 2;
-    const outH = height * 2;
+    await tileRes.readbackBuf.mapAsync(GPUMapMode.READ);
+    const mapped = new Uint8Array(tileRes.readbackBuf.getMappedRange());
     const out = new Uint8ClampedArray(outW * outH * 4);
     for (let y = 0; y < outH; y++) {
-      const srcOff = y * bytesPerRow;
+      const srcOff = y * tileRes.bytesPerRow;
       out.set(mapped.subarray(srcOff, srcOff + outW * 4), y * outW * 4);
     }
-    readbackBuf.unmap();
+    tileRes.readbackBuf.unmap();
     return out;
   }
 
-  async _upscale2xTiled(rgba, width, height, options = {}, progressOffset = 0, progressSpan = 1) {
+  async _upscaleTiled(rgba, width, height, options = {}, progressOffset = 0, progressSpan = 1) {
+    const modelScale = this._modelScale;
     const tileSize = options.tileSize ?? 256;
     const defaultOverlap = Math.max(16, (this.model.manifest.receptive_radius || 8) + 2);
     const overlap = options.overlap ?? defaultOverlap;
     const tiles = planTiles(width, height, tileSize, overlap);
 
     if (tiles.length === 1) {
-      const out = await this._runTile2x(rgba, width, height);
+      const out = await this._runTileReadback(rgba, width, height);
       options.onProgress?.(progressOffset + progressSpan);
       return out;
     }
 
-    const outW = width * 2;
-    const out = new Uint8ClampedArray(outW * height * 2 * 4);
+    const outW = width * modelScale;
+    const outH = height * modelScale;
+    const maxDim = this.device.limits.maxTextureDimension2D;
+
+    // Fast pipelined path: stitch all tiles on GPU into a single output texture and do ONE readback.
+    if (outW <= maxDim && outH <= maxDim) {
+      const fullOutTex = this.device.createTexture({
+        size: [outW, outH, 1],
+        format: "rgba8unorm",
+        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+      });
+      const fullBytesPerRow = Math.ceil((outW * 4) / 256) * 256;
+      const fullReadbackBuf = this.device.createBuffer({
+        size: fullBytesPerRow * outH,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+
+      try {
+        for (let i = 0; i < tiles.length; i++) {
+          if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+          const t = tiles[i];
+          const crop = cropRgba(rgba, width, t.srcX, t.srcY, t.srcW, t.srcH);
+          const tileRes = this._getTileResources(t.srcW, t.srcH);
+
+          this.device.queue.writeBuffer(this._dimsBuffer, 0, new Uint32Array([t.srcW, t.srcH, 0, 0]));
+          this.device.queue.writeTexture(
+            { texture: tileRes.srcTex },
+            crop,
+            { bytesPerRow: t.srcW * 4, rowsPerImage: t.srcH },
+            [t.srcW, t.srcH, 1],
+          );
+
+          const encoder = this.device.createCommandEncoder();
+          this._encodeTileCompute(encoder, tileRes, t.srcW, t.srcH);
+          encoder.copyTextureToTexture(
+            { texture: tileRes.outTex, origin: [t.validX * modelScale, t.validY * modelScale, 0] },
+            { texture: fullOutTex, origin: [t.dstX * modelScale, t.dstY * modelScale, 0] },
+            [t.validW * modelScale, t.validH * modelScale, 1],
+          );
+          this.device.queue.submit([encoder.finish()]);
+          options.onProgress?.(progressOffset + ((i + 1) / (tiles.length + 1)) * progressSpan);
+        }
+
+        const finalEncoder = this.device.createCommandEncoder();
+        finalEncoder.copyTextureToBuffer(
+          { texture: fullOutTex },
+          { buffer: fullReadbackBuf, bytesPerRow: fullBytesPerRow, rowsPerImage: outH },
+          [outW, outH, 1],
+        );
+        this.device.queue.submit([finalEncoder.finish()]);
+
+        await fullReadbackBuf.mapAsync(GPUMapMode.READ);
+        const mapped = new Uint8Array(fullReadbackBuf.getMappedRange());
+        const out = new Uint8ClampedArray(outW * outH * 4);
+        for (let y = 0; y < outH; y++) {
+          const srcOff = y * fullBytesPerRow;
+          out.set(mapped.subarray(srcOff, srcOff + outW * 4), y * outW * 4);
+        }
+        fullReadbackBuf.unmap();
+        options.onProgress?.(progressOffset + progressSpan);
+        return out;
+      } finally {
+        fullOutTex.destroy();
+        fullReadbackBuf.destroy();
+      }
+    }
+
+    // Fallback path for ultra-large outputs exceeding maxTextureDimension2D.
+    const out = new Uint8ClampedArray(outW * outH * 4);
     for (let i = 0; i < tiles.length; i++) {
       if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
       const t = tiles[i];
       const crop = cropRgba(rgba, width, t.srcX, t.srcY, t.srcW, t.srcH);
-      const tileOut = await this._runTile2x(crop, t.srcW, t.srcH);
-      const tOutW = t.srcW * 2;
-      const vx = t.validX * 2;
-      const vy = t.validY * 2;
-      const vw = t.validW * 2;
-      const vh = t.validH * 2;
-      const dx = t.dstX * 2;
-      const dy = t.dstY * 2;
+      const tileOut = await this._runTileReadback(crop, t.srcW, t.srcH);
+      const tOutW = t.srcW * modelScale;
+      const vx = t.validX * modelScale;
+      const vy = t.validY * modelScale;
+      const vw = t.validW * modelScale;
+      const vh = t.validH * modelScale;
+      const dx = t.dstX * modelScale;
+      const dy = t.dstY * modelScale;
       for (let y = 0; y < vh; y++) {
         const srcOff = ((vy + y) * tOutW + vx) * 4;
         const dstOff = ((dy + y) * outW + dx) * 4;
@@ -377,16 +486,17 @@ export class WebGPUUpscaler {
   upscaleRgba(rgba, width, height, options = {}) {
     const run = async () => {
       if (this._destroyed) throw new Error("Upscaler has been destroyed.");
-      const scale = options.scale ?? 2;
+      const modelScale = this._modelScale;
+      const scale = options.scale ?? modelScale;
       const srcBytes = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength);
-      if (scale === 2) {
-        return this._upscale2xTiled(srcBytes, width, height, options, 0, 1);
+      if (scale === modelScale) {
+        return this._upscaleTiled(srcBytes, width, height, options, 0, 1);
       }
-      if (scale === 4) {
-        const mid = await this._upscale2xTiled(srcBytes, width, height, options, 0, 0.25);
-        return this._upscale2xTiled(mid, width * 2, height * 2, options, 0.25, 0.75);
+      if (modelScale === 2 && scale === 4) {
+        const mid = await this._upscaleTiled(srcBytes, width, height, options, 0, 0.25);
+        return this._upscaleTiled(mid, width * 2, height * 2, options, 0.25, 0.75);
       }
-      throw new Error(`Unsupported scale: ${scale}. Use 2 or 4.`);
+      throw new Error(`Unsupported scale: ${scale} for ${modelScale}x model.`);
     };
     const next = this._queue.then(run, run);
     this._queue = next.catch(() => {});
@@ -394,7 +504,7 @@ export class WebGPUUpscaler {
   }
 
   async upscaleToImageData(source, options = {}) {
-    const scale = options.scale ?? 2;
+    const scale = options.scale ?? this._modelScale;
     const imgData = sourceToImageData(source);
     const outRgba = await this.upscaleRgba(imgData.data, imgData.width, imgData.height, options);
     return new ImageData(outRgba, imgData.width * scale, imgData.height * scale);
@@ -474,7 +584,7 @@ export class WebGPUUpscaler {
   }
 
   async renderToCanvas(source, canvas, options = {}) {
-    const scale = options.scale ?? 2;
+    const scale = options.scale ?? this._modelScale;
     const split = options.split ?? 0;
     const srcData = sourceToImageData(source);
     const outRgba = await this.upscaleRgba(srcData.data, srcData.width, srcData.height, options);
@@ -528,15 +638,10 @@ export class WebGPUUpscaler {
   }
 
   _releaseTileResources() {
-    if (!this._tileResources) return;
-    this._tileResources.srcTex.destroy();
-    this._tileResources.outTex.destroy();
-    this._tileResources.readbackBuf.destroy();
-    this._tileResources.skipBuf.destroy();
-    this._tileResources.bufA.destroy();
-    this._tileResources.bufB.destroy();
-    this._tileResources.bufC.destroy();
-    this._tileResources = null;
+    for (const entry of this._tileCache.values()) {
+      destroyTileEntry(entry);
+    }
+    this._tileCache.clear();
   }
 
   destroy() {

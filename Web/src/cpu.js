@@ -3,10 +3,17 @@
 
 /**
  * Zero-dependency Float32Array CPU fallback for clean-still RGB ArtCNN bundles.
- * Uses the exact same planar-vec4 packed weights and overlap tiling as WebGPU.
+ * Uses the exact same planar-vec4 packed weights, 2x/4x PixelShuffle,
+ * bilinear/Catmull-Rom input skip, and overlap tiling as WebGPU.
  */
 
-import { bilinear2xRgba, clamp01, float16ToFloat32, rgbaToPlanarRgb } from "./color.js";
+import {
+  bilinearUpscalePlane,
+  catmullRomUpscalePlane,
+  clamp01,
+  float16ToFloat32,
+  rgbaToPlanarRgb,
+} from "./color.js";
 import { planTiles } from "./tiling.js";
 
 function applyActivation(v, activation, leakySlope, preluSlope = null) {
@@ -119,15 +126,15 @@ function cropRgba(rgba, width, sx, sy, sw, sh) {
   return out;
 }
 
-function copyTileOutput(tileOut, tileW, dst, dstW, validX, validY, validW, validH, dstX, dstY) {
-  const tOutW = tileW * 2;
-  const dOutW = dstW * 2;
-  const vx = validX * 2;
-  const vy = validY * 2;
-  const vw = validW * 2;
-  const vh = validH * 2;
-  const dx = dstX * 2;
-  const dy = dstY * 2;
+function copyTileOutput(tileOut, tileW, dst, dstW, validX, validY, validW, validH, dstX, dstY, scale) {
+  const tOutW = tileW * scale;
+  const dOutW = dstW * scale;
+  const vx = validX * scale;
+  const vy = validY * scale;
+  const vw = validW * scale;
+  const vh = validH * scale;
+  const dx = dstX * scale;
+  const dy = dstY * scale;
   for (let y = 0; y < vh; y++) {
     const srcOff = ((vy + y) * tOutW + vx) * 4;
     const dstOff = ((dy + y) * dOutW + dx) * 4;
@@ -170,10 +177,15 @@ export class CpuUpscaler {
     });
   }
 
-  _upscaleTileRgba2x(rgba, width, height) {
+  /**
+   * Run a single-pass forward inference on Float32 planar RGB [0, 1] -> Float32 planar RGB (unclamped).
+   * Matches PyTorch ArtCNNRGB.forward() directly for parity checks.
+   */
+  upscalePlanarRgbFloat(r, g, b, width, height) {
     const { manifest } = this.model;
     const layers = manifest.layers;
-    const { r, g, b } = rgbaToPlanarRgb(rgba, width, height);
+    const modelScale = manifest.scale || 2;
+    const skipMode = manifest.skip_mode || "bilinear";
     let skip = null;
     let cur = null;
     let resAnchor = null;
@@ -224,41 +236,75 @@ export class CpuUpscaler {
       } else if (layer.role === "features_d2s") {
         const added = new Float32Array(cur.length);
         for (let j = 0; j < cur.length; j++) added[j] = cur[j] + skip[j];
-        // feats has 3 planar vec4s: plane 0 = R(2x2), plane 1 = G(2x2), plane 2 = B(2x2)
-        const feats = convDense(added, width, height, params, layer.c_in / 4, 3, "none", 0);
-        const outW = width * 2;
-        const outH = height * 2;
-        const planeIn = width * height;
-        const baseRgba = bilinear2xRgba(rgba, width, height);
-        const outRgba = new Uint8ClampedArray(outW * outH * 4);
-        const useSkip = Boolean(manifest.input_skip);
-        const gOff = planeIn * 4;
-        const bOff = planeIn * 8;
 
-        for (let y = 0; y < height; y++) {
-          for (let x = 0; x < width; x++) {
-            const p = (y * width + x) * 4;
-            const ox = x * 2;
-            const oy = y * 2;
-            const coords = [
-              (oy * outW + ox) * 4,
-              (oy * outW + ox + 1) * 4,
-              ((oy + 1) * outW + ox) * 4,
-              ((oy + 1) * outW + ox + 1) * 4,
-            ];
-            for (let s = 0; s < 4; s++) {
-              const dst = coords[s];
-              const baseR = useSkip ? baseRgba[dst] / 255 : 0;
-              const baseG = useSkip ? baseRgba[dst + 1] / 255 : 0;
-              const baseB = useSkip ? baseRgba[dst + 2] / 255 : 0;
-              outRgba[dst] = Math.round(clamp01(feats[p + s] + baseR) * 255);
-              outRgba[dst + 1] = Math.round(clamp01(feats[gOff + p + s] + baseG) * 255);
-              outRgba[dst + 2] = Math.round(clamp01(feats[bOff + p + s] + baseB) * 255);
-              outRgba[dst + 3] = baseRgba[dst + 3];
+        const outV4 = (3 * modelScale * modelScale) / 4; // 3 for 2x, 12 for 4x
+        const feats = convDense(added, width, height, params, layer.c_in / 4, outV4, "none", 0);
+        const outW = width * modelScale;
+        const outH = height * modelScale;
+        const planeIn = width * height;
+        const planeStride = planeIn * 4;
+        const useSkip = Boolean(manifest.input_skip);
+        const skipFn = skipMode === "catmull_rom" ? catmullRomUpscalePlane : bilinearUpscalePlane;
+        const baseR = useSkip ? skipFn(r, width, height, modelScale) : null;
+        const baseG = useSkip ? skipFn(g, width, height, modelScale) : null;
+        const baseB = useSkip ? skipFn(b, width, height, modelScale) : null;
+
+        const outR = new Float32Array(outW * outH);
+        const outG = new Float32Array(outW * outH);
+        const outB = new Float32Array(outW * outH);
+
+        if (modelScale === 2) {
+          const gOff = planeStride;
+          const bOff = planeStride * 2;
+          for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++) {
+              const p = (y * width + x) * 4;
+              const ox = x * 2;
+              const oy = y * 2;
+              const dst0 = oy * outW + ox;
+              const dst1 = dst0 + 1;
+              const dst2 = (oy + 1) * outW + ox;
+              const dst3 = dst2 + 1;
+              outR[dst0] = feats[p] + (useSkip ? baseR[dst0] : 0);
+              outG[dst0] = feats[gOff + p] + (useSkip ? baseG[dst0] : 0);
+              outB[dst0] = feats[bOff + p] + (useSkip ? baseB[dst0] : 0);
+
+              outR[dst1] = feats[p + 1] + (useSkip ? baseR[dst1] : 0);
+              outG[dst1] = feats[gOff + p + 1] + (useSkip ? baseG[dst1] : 0);
+              outB[dst1] = feats[bOff + p + 1] + (useSkip ? baseB[dst1] : 0);
+
+              outR[dst2] = feats[p + 2] + (useSkip ? baseR[dst2] : 0);
+              outG[dst2] = feats[gOff + p + 2] + (useSkip ? baseG[dst2] : 0);
+              outB[dst2] = feats[bOff + p + 2] + (useSkip ? baseB[dst2] : 0);
+
+              outR[dst3] = feats[p + 3] + (useSkip ? baseR[dst3] : 0);
+              outG[dst3] = feats[gOff + p + 3] + (useSkip ? baseG[dst3] : 0);
+              outB[dst3] = feats[bOff + p + 3] + (useSkip ? baseB[dst3] : 0);
+            }
+          }
+        } else {
+          // scale === 4: planes 0..3 = R rows 0..3, planes 4..7 = G rows 0..3, planes 8..11 = B rows 0..3
+          for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++) {
+              const p = (y * width + x) * 4;
+              const ox = x * 4;
+              const oy = y * 4;
+              for (let dy = 0; dy < 4; dy++) {
+                const rOff = dy * planeStride + p;
+                const gOff = (4 + dy) * planeStride + p;
+                const bOff = (8 + dy) * planeStride + p;
+                const dstRow = (oy + dy) * outW + ox;
+                for (let dx = 0; dx < 4; dx++) {
+                  const dst = dstRow + dx;
+                  outR[dst] = feats[rOff + dx] + (useSkip ? baseR[dst] : 0);
+                  outG[dst] = feats[gOff + dx] + (useSkip ? baseG[dst] : 0);
+                  outB[dst] = feats[bOff + dx] + (useSkip ? baseB[dst] : 0);
+                }
+              }
             }
           }
         }
-        return outRgba;
+        return { r: outR, g: outG, b: outB, width: outW, height: outH };
       } else {
         cur = convDense(
           cur,
@@ -276,43 +322,71 @@ export class CpuUpscaler {
     throw new Error("Model manifest is missing features_d2s layer.");
   }
 
-  _upscale2xTiled(rgba, width, height, options = {}, progressOffset = 0, progressSpan = 1) {
+  _upscaleTileRgba(rgba, width, height) {
+    const { manifest } = this.model;
+    const modelScale = manifest.scale || 2;
+    const skipMode = manifest.skip_mode || "bilinear";
+    const { r, g, b } = rgbaToPlanarRgb(rgba, width, height);
+    const { r: outR, g: outG, b: outB, width: outW, height: outH } = this.upscalePlanarRgbFloat(r, g, b, width, height);
+
+    const n = width * height;
+    const aPlane = new Float32Array(n);
+    for (let i = 0, p = 3; i < n; i++, p += 4) {
+      aPlane[i] = rgba[p] / 255;
+    }
+    const skipFn = skipMode === "catmull_rom" ? catmullRomUpscalePlane : bilinearUpscalePlane;
+    const outA = skipFn(aPlane, width, height, modelScale);
+
+    const outLen = outW * outH;
+    const outRgba = new Uint8ClampedArray(outLen * 4);
+    for (let i = 0, p = 0; i < outLen; i++, p += 4) {
+      outRgba[p] = Math.round(clamp01(outR[i]) * 255);
+      outRgba[p + 1] = Math.round(clamp01(outG[i]) * 255);
+      outRgba[p + 2] = Math.round(clamp01(outB[i]) * 255);
+      outRgba[p + 3] = Math.round(clamp01(outA[i]) * 255);
+    }
+    return outRgba;
+  }
+
+  _upscaleTiled(rgba, width, height, options = {}, progressOffset = 0, progressSpan = 1) {
+    const modelScale = this.model.manifest.scale || 2;
     const tileSize = options.tileSize ?? 256;
     const defaultOverlap = Math.max(16, (this.model.manifest.receptive_radius || 8) + 2);
     const overlap = options.overlap ?? defaultOverlap;
     const tiles = planTiles(width, height, tileSize, overlap);
     if (tiles.length === 1) {
-      const out = this._upscaleTileRgba2x(rgba, width, height);
+      const out = this._upscaleTileRgba(rgba, width, height);
       options.onProgress?.(progressOffset + progressSpan);
       return out;
     }
 
-    const out = new Uint8ClampedArray(width * 2 * height * 2 * 4);
+    const out = new Uint8ClampedArray(width * modelScale * height * modelScale * 4);
     for (let i = 0; i < tiles.length; i++) {
       if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
       const t = tiles[i];
       const crop = cropRgba(rgba, width, t.srcX, t.srcY, t.srcW, t.srcH);
-      const tileOut = this._upscaleTileRgba2x(crop, t.srcW, t.srcH);
-      copyTileOutput(tileOut, t.srcW, out, width, t.validX, t.validY, t.validW, t.validH, t.dstX, t.dstY);
+      const tileOut = this._upscaleTileRgba(crop, t.srcW, t.srcH);
+      copyTileOutput(tileOut, t.srcW, out, width, t.validX, t.validY, t.validW, t.validH, t.dstX, t.dstY, modelScale);
       options.onProgress?.(progressOffset + ((i + 1) / tiles.length) * progressSpan);
     }
     return out;
   }
 
   upscaleRgba(rgba, width, height, options = {}) {
-    const scale = options.scale ?? 2;
-    if (scale === 2) {
-      return this._upscale2xTiled(rgba, width, height, options, 0, 1);
+    const modelScale = this.model.manifest.scale || 2;
+    const scale = options.scale ?? modelScale;
+    if (scale === modelScale) {
+      return this._upscaleTiled(rgba, width, height, options, 0, 1);
     }
-    if (scale === 4) {
-      const mid = this._upscale2xTiled(rgba, width, height, options, 0, 0.25);
-      return this._upscale2xTiled(mid, width * 2, height * 2, options, 0.25, 0.75);
+    if (modelScale === 2 && scale === 4) {
+      const mid = this._upscaleTiled(rgba, width, height, options, 0, 0.25);
+      return this._upscaleTiled(mid, width * 2, height * 2, options, 0.25, 0.75);
     }
-    throw new Error(`Unsupported scale: ${scale}. Use 2 or 4.`);
+    throw new Error(`Unsupported scale: ${scale} for ${modelScale}x model.`);
   }
 
   async upscaleToImageData(source, options = {}) {
-    const scale = options.scale ?? 2;
+    const scale = options.scale ?? (this.model.manifest.scale || 2);
     const imgData = sourceToImageData(source);
     const outRgba = this.upscaleRgba(imgData.data, imgData.width, imgData.height, options);
     return new ImageData(outRgba, imgData.width * scale, imgData.height * scale);
@@ -334,7 +408,7 @@ export class CpuUpscaler {
   }
 
   async renderToCanvas(source, canvas, options = {}) {
-    const scale = options.scale ?? 2;
+    const scale = options.scale ?? (this.model.manifest.scale || 2);
     const split = options.split ?? 0;
     const imgData = sourceToImageData(source);
     const outW = imgData.width * scale;

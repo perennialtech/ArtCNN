@@ -4,11 +4,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { bilinear2xRgba, float16ToFloat32 } from "../src/color.js";
+import {
+  bilinear2xRgba,
+  catmullRomUpscalePlane,
+  catmullRomUpscaleRgba,
+  float16ToFloat32,
+} from "../src/color.js";
 import { CpuUpscaler } from "../src/cpu.js";
 import {
   buildConvDenseShader,
@@ -52,7 +58,7 @@ test("planTiles returns single tile when image fits and full coverage when tiled
   assert.equal(covered, 300 * 280);
 });
 
-test("bilinear2xRgba preserves constant color and doubles dimensions", () => {
+test("bilinear2xRgba and catmullRomUpscaleRgba preserve constant color and scale dimensions", () => {
   const rgba = new Uint8ClampedArray(3 * 2 * 4);
   for (let i = 0; i < rgba.length; i += 4) {
     rgba[i] = 120;
@@ -66,6 +72,22 @@ test("bilinear2xRgba preserves constant color and doubles dimensions", () => {
   assert.equal(out[1], 180);
   assert.equal(out[2], 60);
   assert.equal(out[3], 200);
+
+  for (const scale of [2, 4]) {
+    const cr = catmullRomUpscaleRgba(rgba, 3, 2, scale);
+    assert.equal(cr.length, 3 * scale * 2 * scale * 4);
+    assert.equal(cr[0], 120);
+    assert.equal(cr[1], 180);
+    assert.equal(cr[2], 60);
+    assert.equal(cr[3], 200);
+
+    const plane = new Float32Array(3 * 2).fill(0.42);
+    const crPlane = catmullRomUpscalePlane(plane, 3, 2, scale);
+    assert.equal(crPlane.length, 3 * scale * 2 * scale);
+    for (const v of crPlane) {
+      assert.ok(Math.abs(v - 0.42) < 1e-6);
+    }
+  }
 });
 
 test("float16ToFloat32 decodes IEEE-754 binary16 values accurately", () => {
@@ -79,19 +101,41 @@ test("float16ToFloat32 decodes IEEE-754 binary16 values accurately", () => {
   assert.ok(Math.abs(f32[5] - Math.pow(2, -14)) < 1e-9);
 });
 
-test("WGSL shader builders emit valid f32 and f16 RGB shaders with residual add", () => {
+test("WGSL shader builders emit valid f32/f16 shaders for scale 2/4 and bilinear/catmull_rom", () => {
   for (const useF16 of [false, true]) {
     const sIn = buildConvIn3Shader({ cOutV4: 4, useF16 });
     const sDense = buildConvDenseShader({ cInV4: 4, cOutV4: 4, activation: "leaky_relu", leakySlope: 0.1, residualAdd: true, useF16 });
-    const sFinal = buildFinalD2SRgbOutShader({ cInV4: 4, inputSkip: true, useF16 });
     assert.match(sIn, /var srcTex: texture_2d<f32>/);
     assert.match(sDense, /var<storage, read> resBuf:/);
     assert.match(sDense, /acc \+= resBuf\[p \* planeStride \+ outPix\];/);
-    assert.match(sFinal, /var acc2 = params\[2\];/);
     if (useF16) {
       assert.match(sIn, /^enable f16;/);
       assert.match(sDense, /mat4x4<f16>/);
-      assert.match(sFinal, /vec3<f32>\(f32\(rVal\)/);
+    }
+
+    for (const scale of [2, 4]) {
+      for (const skipMode of ["bilinear", "catmull_rom"]) {
+        const sFinal = buildFinalD2SRgbOutShader({ cInV4: 4, scale, inputSkip: true, skipMode, useF16 });
+        if (scale === 2) {
+          assert.match(sFinal, /var acc2 = params\[2\];/);
+          assert.match(sFinal, /let ox = gid\.x \* 2u;/);
+        } else {
+          assert.match(sFinal, /var acc = array<vec4<f(?:16|32)>, 12>/);
+          assert.match(sFinal, /let ox = gid\.x \* 4u;/);
+          assert.match(sFinal, /for \(var dy = 0u; dy < 4u; dy\+\+\)/);
+        }
+        if (skipMode === "bilinear") {
+          assert.match(sFinal, /var linSampler: sampler;/);
+          assert.match(sFinal, /textureSampleLevel\(srcTex, linSampler/);
+        } else {
+          assert.doesNotMatch(sFinal, /var linSampler: sampler;/);
+          assert.match(sFinal, /fn catmullRomWeights/);
+          assert.match(sFinal, /fn sampleCatmullRom/);
+        }
+        if (useF16) {
+          assert.match(sFinal, /vec3<f32>\(f32\(rVal\)/);
+        }
+      }
     }
   }
   assert.match(buildPresentShader(), /fn fsMain/);
@@ -117,17 +161,18 @@ test("CpuUpscaler matches catalog models, overlap tiling is seam-free, and FP16 
     const b16 = loadBundleFromDisk(entry.id, "f16");
     const up32 = new CpuUpscaler(b32);
     const up16 = new CpuUpscaler(b16);
+    const scale = entry.scale || 2;
 
-    const full = up32.upscaleRgba(rgba, w, h, { scale: 2, tileSize: 256 });
-    const tiled = up32.upscaleRgba(rgba, w, h, { scale: 2, tileSize: 12, overlap: 16 });
-    assert.equal(full.length, w * 2 * h * 2 * 4);
+    const full = up32.upscaleRgba(rgba, w, h, { scale, tileSize: 256 });
+    const tiled = up32.upscaleRgba(rgba, w, h, { scale, tileSize: 12, overlap: 16 });
+    assert.equal(full.length, w * scale * h * scale * 4);
     assert.deepEqual(tiled, full, `${entry.id} tiled output diverged from full-frame`);
 
     // Alpha preserved
     assert.equal(full[3], 200);
 
     // FP16 parity (within 2 LSBs)
-    const out16 = up16.upscaleRgba(rgba, w, h, { scale: 2, tileSize: 256 });
+    const out16 = up16.upscaleRgba(rgba, w, h, { scale, tileSize: 256 });
     let maxL1 = 0;
     for (let i = 0; i < full.length; i++) {
       maxL1 = Math.max(maxL1, Math.abs(full[i] - out16[i]));
@@ -139,4 +184,106 @@ test("CpuUpscaler matches catalog models, overlap tiling is seam-free, and FP16 
   const fast = new CpuUpscaler(loadBundleFromDisk(catalog.models[0].id, "f32"));
   const out4x = fast.upscaleRgba(rgba, w, h, { scale: 4, tileSize: 256 });
   assert.equal(out4x.length, w * 4 * h * 4 * 4);
+});
+
+test("PyTorch <-> JS CPU parity (< 1e-4) for scale=2 & scale=4 and bilinear & catmull_rom", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "artcnn-parity-"));
+  try {
+    const pyScript = `
+import json, sys
+from pathlib import Path
+import numpy as np
+import torch
+from models import ArtCNNRGB, ArtCNNRGBConfig
+from webgpu_export import write_webgpu_bundle
+
+out_dir = Path(sys.argv[1])
+h, w = 12, 14
+rng = np.random.default_rng(1234)
+img_u8 = rng.integers(0, 256, size=(h, w, 3), dtype=np.uint8)
+x = torch.from_numpy(img_u8.astype(np.float32) / 255.0).permute(2, 0, 1).unsqueeze(0)
+img_u8.tofile(out_dir / "input_rgb.bin")
+
+cases = []
+for scale in (2, 4):
+    for skip_mode in ("bilinear", "catmull_rom"):
+        torch.manual_seed(scale * 100 + (1 if skip_mode == "catmull_rom" else 0))
+        cfg = ArtCNNRGBConfig(family="c", filters=8, blocks=2, scale=scale, skip_mode=skip_mode)
+        model = ArtCNNRGB(cfg, use_ecb=True).eval()
+        with torch.no_grad():
+            for p in model.parameters():
+                p.normal_(0.0, 0.04)
+            y = model(x).squeeze(0).contiguous().numpy().astype(np.float32)
+        name = f"s{scale}_{skip_mode}"
+        ckpt = out_dir / f"{name}.npz"
+        model.export_npz(ckpt)
+        write_webgpu_bundle(ckpt, out_dir, name=name)
+        y.tofile(out_dir / f"{name}_ref.f32")
+        cases.append({"name": name, "scale": scale, "skip_mode": skip_mode, "h": h, "w": w})
+
+(out_dir / "cases.json").write_text(json.dumps(cases))
+`;
+    const venvPython = path.join(REPO_ROOT, ".venv", "bin", "python");
+    const env = { ...process.env, PYTHONPATH: path.join(REPO_ROOT, "training") };
+    if (fs.existsSync(venvPython)) {
+      execFileSync(venvPython, ["-c", pyScript, tmpDir], { cwd: REPO_ROOT, env, stdio: "pipe" });
+    } else {
+      execFileSync("uv", ["run", "--frozen", "--group", "training", "python", "-c", pyScript, tmpDir], {
+        cwd: REPO_ROOT,
+        env,
+        stdio: "pipe",
+      });
+    }
+
+    const cases = JSON.parse(fs.readFileSync(path.join(tmpDir, "cases.json"), "utf8"));
+    const inputRgb = fs.readFileSync(path.join(tmpDir, "input_rgb.bin"));
+    for (const c of cases) {
+      const { name, scale, skip_mode, h, w } = c;
+      const manifest = JSON.parse(fs.readFileSync(path.join(tmpDir, `${name}.json`), "utf8"));
+      const weights = new Uint8Array(fs.readFileSync(path.join(tmpDir, manifest.weights_file)));
+      assert.equal(manifest.scale, scale);
+      assert.equal(manifest.skip_mode, skip_mode);
+
+      const n = w * h;
+      const r = new Float32Array(n);
+      const g = new Float32Array(n);
+      const b = new Float32Array(n);
+      const rgba = new Uint8ClampedArray(n * 4);
+      for (let i = 0; i < n; i++) {
+        rgba[i * 4] = inputRgb[i * 3];
+        rgba[i * 4 + 1] = inputRgb[i * 3 + 1];
+        rgba[i * 4 + 2] = inputRgb[i * 3 + 2];
+        rgba[i * 4 + 3] = 255;
+        r[i] = inputRgb[i * 3] / 255;
+        g[i] = inputRgb[i * 3 + 1] / 255;
+        b[i] = inputRgb[i * 3 + 2] / 255;
+      }
+
+      const up = new CpuUpscaler({ manifest, weights, precision: "f32" });
+      const jsFloat = up.upscalePlanarRgbFloat(r, g, b, w, h);
+      const refBuf = fs.readFileSync(path.join(tmpDir, `${name}_ref.f32`));
+      const ref = new Float32Array(refBuf.buffer, refBuf.byteOffset, refBuf.byteLength / 4);
+      const planeOut = w * scale * h * scale;
+      assert.equal(ref.length, planeOut * 3);
+
+      let maxErr = 0;
+      for (let i = 0; i < planeOut; i++) {
+        maxErr = Math.max(
+          maxErr,
+          Math.abs(jsFloat.r[i] - ref[i]),
+          Math.abs(jsFloat.g[i] - ref[planeOut + i]),
+          Math.abs(jsFloat.b[i] - ref[planeOut * 2 + i]),
+        );
+      }
+      assert.ok(maxErr < 1e-4, `${name}: PyTorch vs JS CPU max abs error ${maxErr} >= 1e-4`);
+
+      // Also verify full-frame vs tiled RGBA parity for native 2x and native 4x
+      const fullRgba = up.upscaleRgba(rgba, w, h, { scale, tileSize: 256 });
+      const tiledRgba = up.upscaleRgba(rgba, w, h, { scale, tileSize: 8, overlap: 12 });
+      assert.equal(fullRgba.length, planeOut * 4);
+      assert.deepEqual(tiledRgba, fullRgba, `${name}: tiled RGBA diverged from full-frame`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
