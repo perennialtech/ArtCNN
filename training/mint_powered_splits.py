@@ -151,14 +151,14 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             hold_targets,
             max_per_artist=1,
             rng=rng,
-            oversample=3.0,
+            oversample=7.0,
         ),
         "val_v3": _sample_split(
             known[known["artist"].isin(val_v3_artists)],
             val_targets,
             max_per_artist=1,
             rng=rng,
-            oversample=3.0,
+            oversample=7.0,
         ),
     }
     all_shards = sorted({c["shard"] for split in planned.values() for c in split})
