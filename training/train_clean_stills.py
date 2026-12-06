@@ -346,7 +346,9 @@ def evaluate_clean_frames(
         for interp in kernels:
             lr = cv2.resize(hr, (w // scale, h // scale), interpolation=interp)
             lr_t = torch.from_numpy(lr.transpose(2, 0, 1).astype(np.float32) / 255.0).unsqueeze(0).to(device)
-            pred = model(lr_t).clamp(0.0, 1.0)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=(device.type == "cuda")):
+                pred = model(lr_t)
+            pred = pred.float().clamp(0.0, 1.0)
             mse = float(F.mse_loss(pred, hr_t).item())
             p_val = 10.0 * math.log10(1.0 / max(mse, 1e-12))
             psnrs.append(p_val)
@@ -801,8 +803,8 @@ def main() -> None:
                     val_frames,
                     device,
                     scale=args.scale,
-                    lpips_fn=val_lpips_fn,
-                    dists_fn=val_dists_fn,
+                    lpips_fn=(val_lpips_fn if args.stage == 2 else None),
+                    dists_fn=(val_dists_fn if args.stage == 2 else None),
                     return_per_image=True,
                 )
                 dt = time.time() - t0
