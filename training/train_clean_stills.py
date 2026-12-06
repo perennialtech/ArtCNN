@@ -162,6 +162,45 @@ class CleanPatchDataset(Dataset):
         return _sample_patch_from_img(self.frames[idx], self.patch, rng, scale=self.scale)
 
 
+class PatchBankDataset(Dataset):
+    """Zero-PNG-decode memmap HR RGB patch sampler from a pre-extracted (N, P, P, 3) uint8 .npy bank."""
+
+    def __init__(self, bank_path: Path, patch: int, steps: int, batch: int, seed: int, scale: int = 2):
+        self.bank_path = str(bank_path)
+        self.patch = patch
+        self.total = steps * batch
+        self.seed = seed
+        self.scale = scale
+        mm = np.load(self.bank_path, mmap_mode="r")
+        self.num_crops, self.bank_h, self.bank_w, _ = mm.shape
+        if self.bank_h < patch or self.bank_w < patch:
+            raise ValueError(f"Patch bank shape {mm.shape} smaller than requested patch={patch}")
+        self._mm = None
+
+    def __len__(self) -> int:
+        return self.total
+
+    def __getitem__(self, index: int) -> torch.Tensor:
+        if self._mm is None:
+            self._mm = np.load(self.bank_path, mmap_mode="r")
+        rng = np.random.default_rng(self.seed * 1_000_003 + index)
+        idx = int(rng.integers(0, self.num_crops))
+        crop = self._mm[idx]
+        if self.bank_h > self.patch or self.bank_w > self.patch:
+            max_y = (self.bank_h - self.patch) // self.scale
+            max_x = (self.bank_w - self.patch) // self.scale
+            y = int(rng.integers(0, max_y + 1)) * self.scale
+            x = int(rng.integers(0, max_x + 1)) * self.scale
+            crop = crop[y : y + self.patch, x : x + self.patch]
+        k = int(rng.integers(0, 4))
+        if k:
+            crop = np.rot90(crop, k)
+        if rng.random() < 0.5:
+            crop = np.fliplr(crop)
+        arr = np.ascontiguousarray(crop.transpose(2, 0, 1), dtype=np.float32) / 255.0
+        return torch.from_numpy(arr)
+
+
 class LazyCleanPatchDataset(Dataset):
     """Disk-backed edge-aware HR RGB patch sampler with bounded per-worker LRU cache."""
 
@@ -471,6 +510,7 @@ def main() -> None:
     parser.add_argument("--val-limit", type=int, default=0, help="Cap val frames (0 = use all)")
     parser.add_argument("--exclude-group", type=str, default=None)
     parser.add_argument("--lazy", action="store_true", help="Load training PNGs lazily from disk with LRU cache")
+    parser.add_argument("--patch-bank", type=Path, default=None, help="Pre-extracted uint8 .npy memmap patch bank for zero-PNG-decode training")
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument("--use-dists", action="store_true", help="Enable DISTS in Stage 2 (enabled automatically in Stage 2 if weights exist)")
     parser.add_argument("--dists-weight", type=float, default=0.025)
@@ -509,7 +549,9 @@ def main() -> None:
         args.train_manifest, args.train_frames, exclude_group=args.exclude_group
     )
     train_frames_ram: Optional[List[np.ndarray]] = None
-    if not args.lazy:
+    if args.patch_bank is not None:
+        print(f"Using PatchBankDataset ({args.patch_bank}) + {len(val_frames)} val frames on {device}", flush=True)
+    elif not args.lazy:
         print(f"Loading {len(train_paths)} training frames into RAM from {args.train_frames}...", flush=True)
         train_frames_ram = load_frames_from_manifest(
             args.train_manifest, args.train_frames, exclude_group=args.exclude_group, scale=args.scale
@@ -519,6 +561,21 @@ def main() -> None:
         print(f"Using LazyCleanPatchDataset over {len(train_paths)} train PNGs, {len(val_frames)} val frames on {device}", flush=True)
 
     def _build_loader(patch_size: int, num_steps: int, batch_size: int, loader_seed: int) -> DataLoader:
+        if args.patch_bank is not None:
+            ds: Dataset = PatchBankDataset(
+                args.patch_bank, patch_size, num_steps, batch_size, loader_seed, scale=args.scale
+            )
+            nw = args.num_workers if device.type == "cuda" else 0
+            return DataLoader(
+                ds,
+                batch_size=batch_size,
+                shuffle=False,
+                num_workers=nw,
+                pin_memory=(device.type == "cuda"),
+                persistent_workers=(nw > 0),
+                prefetch_factor=(4 if nw > 0 else None),
+                drop_last=True,
+            )
         if args.lazy:
             ds: Dataset = LazyCleanPatchDataset(
                 train_paths, train_weights, patch_size, num_steps, batch_size, loader_seed, scale=args.scale
