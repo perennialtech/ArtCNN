@@ -23,13 +23,27 @@ import math
 from pathlib import Path
 import time
 import urllib.request
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 import cv2
 import numpy as np
-import pandas as pd
 from PIL import Image
-import pyarrow.parquet as pq
+
+if TYPE_CHECKING:
+    import pandas as pd
+
+__all__ = [
+    "CROSS_SPLIT_DHASH_MAX_HAMMING",
+    "_artist_tokens",
+    "_fetch_and_validate_one",
+    "_hamming64",
+    "_partition_artist_components",
+    "_sample_split",
+    "fetch_shard_indices",
+    "load_candidate_metadata",
+    "plan_artist_disjoint_candidates",
+    "verify_split_disjointness",
+]
 
 REPO_BASE = "https://huggingface.co/datasets/deepghs/danbooru2024-sfw/resolve/main"
 USER_AGENT = "ArtCNN-Dataset-Builder/1.0"
@@ -188,6 +202,9 @@ def load_candidate_metadata(
     seed: int,
     extra_shards: Optional[Set[int]] = None,
 ) -> pd.DataFrame:
+    import pandas as pd
+    import pyarrow.parquet as pq
+
     cols = [
         "id",
         "file_ext",
@@ -274,6 +291,8 @@ def _filter_excluded_candidates(
     excluded_artist_tokens: Set[str],
 ) -> pd.DataFrame:
     """Drop all rows matching any kept val/holdout ID, MD5, or transitive artist token."""
+    import pandas as pd
+
     if df.empty:
         return df
     # Expand excluded MD5s and artist tokens transitively from matching rows in df
@@ -331,6 +350,84 @@ def _partition_artist_components(artists: List[str], rng: np.random.Generator) -
     return [comps[int(i)] for i in order]
 
 
+
+def _optional_int(val: Any) -> Optional[int]:
+    if val is None:
+        return None
+    if isinstance(val, float) and math.isnan(val):
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _sample_split(
+    sub: Any,
+    targets: Dict[str, int],
+    max_per_artist: int,
+    rng: np.random.Generator,
+    oversample: float = 2.2,
+) -> List[Dict[str, Any]]:
+    """Sample oversampled candidate rows per bucket while enforcing max_per_artist across the entire split."""
+    chosen: List[Dict[str, Any]] = []
+    used_ids: Set[int] = set()
+    artist_counts: Counter[str] = Counter()
+    is_df = hasattr(sub, "itertuples")
+
+    for bucket, target in targets.items():
+        if target <= 0:
+            continue
+        bucket_oversample = max(oversample, 2.6) if bucket == "cel_flat" else oversample
+        need = int(math.ceil(target * bucket_oversample))
+        if is_df:
+            bdf = sub[sub["bucket"] == bucket].copy()
+            bdf = bdf.sample(frac=1.0, random_state=int(rng.integers(0, 2**31 - 1)))
+            rows_iter = (
+                {
+                    "id": row.id,
+                    "shard": row.shard,
+                    "bucket": row.bucket,
+                    "artist": row.artist,
+                    "pixiv_id": row.pixiv_id,
+                    "score": row.score,
+                    "md5": row.md5,
+                }
+                for row in bdf.itertuples(index=False)
+            )
+        else:
+            bucket_rows = [r for r in sub if r["bucket"] == bucket]
+            order = rng.permutation(len(bucket_rows))
+            rows_iter = (bucket_rows[int(i)] for i in order)
+
+        picked = 0
+        for row in rows_iter:
+            row_id = int(row["id"])
+            if row_id in used_ids:
+                continue
+            artist_str = str(row.get("artist") or "")
+            toks = _artist_tokens(artist_str)
+            if toks and any(artist_counts[tok] >= max_per_artist for tok in toks):
+                continue
+            used_ids.add(row_id)
+            for tok in toks:
+                artist_counts[tok] += 1
+            chosen.append(
+                {
+                    "id": row_id,
+                    "shard": int(row["shard"]),
+                    "bucket": str(row["bucket"]),
+                    "artist": artist_str,
+                    "pixiv_id": _optional_int(row.get("pixiv_id")),
+                    "score": int(row["score"]),
+                    "md5": str(row.get("md5") or "").lower(),
+                }
+            )
+            picked += 1
+            if picked >= need:
+                break
+    return chosen
+
 def plan_artist_disjoint_candidates(
     df: pd.DataFrame,
     train_targets: Dict[str, int],
@@ -370,56 +467,18 @@ def plan_artist_disjoint_candidates(
     assert hold_artists.isdisjoint(train_artists)
     assert val_artists.isdisjoint(train_artists)
 
-    def _sample_split(
-        sub: pd.DataFrame,
-        targets: Dict[str, int],
-        max_per_artist: int,
-    ) -> List[Dict[str, Any]]:
-        chosen = []
-        used_ids = set()
-        for bucket, target in targets.items():
-            if target <= 0:
-                continue
-            bucket_oversample = max(oversample, 2.6) if bucket == "cel_flat" else oversample
-            need = int(math.ceil(target * bucket_oversample))
-            bdf = sub[sub["bucket"] == bucket].copy()
-            bdf = bdf.sample(frac=1.0, random_state=int(rng.integers(0, 2**31 - 1)))
-            artist_counts: Counter[str] = Counter()
-            picked = 0
-            for row in bdf.itertuples(index=False):
-                if row.id in used_ids:
-                    continue
-                if row.artist and artist_counts[row.artist] >= max_per_artist:
-                    continue
-                used_ids.add(row.id)
-                if row.artist:
-                    artist_counts[row.artist] += 1
-                chosen.append(
-                    {
-                        "id": int(row.id),
-                        "shard": int(row.shard),
-                        "bucket": str(row.bucket),
-                        "artist": str(row.artist),
-                        "pixiv_id": int(row.pixiv_id) if pd.notna(row.pixiv_id) else None,
-                        "score": int(row.score),
-                        "md5": str(row.md5),
-                    }
-                )
-                picked += 1
-                if picked >= need:
-                    break
-        return chosen
-
     out: Dict[str, List[Dict[str, Any]]] = {"holdout": [], "val": [], "train": []}
     if "holdout" not in skip:
         hold_df = known[known["artist"].isin(hold_artists)]
-        out["holdout"] = _sample_split(hold_df, holdout_targets, max_per_artist=1)
+        out["holdout"] = _sample_split(hold_df, holdout_targets, max_per_artist=1, rng=rng, oversample=oversample)
     if "val" not in skip:
         val_df = known[known["artist"].isin(val_artists)]
-        out["val"] = _sample_split(val_df, val_targets, max_per_artist=1)
+        out["val"] = _sample_split(val_df, val_targets, max_per_artist=1, rng=rng, oversample=oversample)
     if "train" not in skip:
         train_df = filtered[(filtered["artist"].isin(train_artists)) | (filtered["artist"] == "")]
-        out["train"] = _sample_split(train_df, train_targets, max_per_artist=max_per_artist_train)
+        out["train"] = _sample_split(
+            train_df, train_targets, max_per_artist=max_per_artist_train, rng=rng, oversample=oversample
+        )
     return out
 
 
@@ -596,10 +655,11 @@ def verify_split_disjointness(
     dhash_max_hamming: int = CROSS_SPLIT_DHASH_MAX_HAMMING,
 ) -> Dict[str, Any]:
     """Fail-closed transitive verification of ID, artist token, MD5, SHA-256, and dHash disjointness."""
-    pairs = (("holdout", "val"), ("holdout", "train"), ("val", "train"))
+    keys = sorted(final_splits.keys())
+    pairs = [(keys[i], keys[j]) for i in range(len(keys)) for j in range(i + 1, len(keys))]
     split_ids = {k: {int(e["id"]) for e in v if e.get("id") is not None} for k, v in final_splits.items()}
     split_md5s = {k: {str(e["md5"]).lower() for e in v if e.get("md5")} for k, v in final_splits.items()}
-    split_shas = {k: {str(e["sha256"]) for e in v if e.get("sha256")} for k, v in final_splits.items()}
+    split_shas = {k: {str(e["sha256"]).lower() for e in v if e.get("sha256")} for k, v in final_splits.items()}
     split_artist_tokens = {
         k: {tok for e in v for tok in _artist_tokens(e.get("artist", ""))}
         for k, v in final_splits.items()

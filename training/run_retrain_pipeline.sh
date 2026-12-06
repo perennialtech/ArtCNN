@@ -18,7 +18,23 @@ HF_PREFIX="${HF_PREFIX:-pareto-max}"
 LAZY_ARGS="${LAZY_ARGS:---lazy --num-workers 4}"
 SEED="${SEED:-42}"
 
-mkdir -p "$CKPT_DIR/ablation_skip" "$CKPT_DIR/teachers" "$CKPT_DIR/stage1_2x" "$CKPT_DIR/final_2x" "$CKPT_DIR/stage1_4x" "$CKPT_DIR/final_4x" "$LOG_DIR"
+if [ -f "$DATA_DIR/val-v3-manifest.json" ]; then
+  VAL_MANIFEST="$DATA_DIR/val-v3-manifest.json"
+else
+  VAL_MANIFEST="$DATA_DIR/val-manifest.json"
+fi
+HOLDOUT_V2_MANIFEST="$DATA_DIR/holdout-manifest.json"
+HOLDOUT_V3_MANIFEST="$DATA_DIR/holdout-v3-manifest.json"
+
+mkdir -p \
+  "$CKPT_DIR/ablation_skip/bilinear" \
+  "$CKPT_DIR/ablation_skip/catmull_rom" \
+  "$CKPT_DIR/teachers" \
+  "$CKPT_DIR/stage1_2x" \
+  "$CKPT_DIR/final_2x" \
+  "$CKPT_DIR/stage1_4x" \
+  "$CKPT_DIR/final_4x" \
+  "$LOG_DIR"
 
 export PYTHONPATH="$REPO_DIR/training"
 export ARTCNN_ALEXNET_WEIGHTS="$WEIGHTS_DIR/alexnet-owt-7be5be79.pth"
@@ -29,6 +45,8 @@ export ARTCNN_DISTS_WEIGHTS="$WEIGHTS_DIR/dists_weights.pt"
 log() {
   echo "[$(date -u +%H:%M:%S)] $*"
 }
+
+log "Using dev validation manifest: $VAL_MANIFEST"
 
 hf_upload() {
   local local_path="$1"
@@ -69,7 +87,7 @@ train_stage1() {
   # shellcheck disable=SC2086
   python3 -u "$REPO_DIR/training/train_clean_stills.py" \
     --train-manifest "$DATA_DIR/train-manifest.json" --train-frames "$DATA_DIR/frames" \
-    --val-manifest "$DATA_DIR/val-manifest.json" --val-frames "$DATA_DIR/frames" \
+    --val-manifest "$VAL_MANIFEST" --val-frames "$DATA_DIR/frames" \
     --stage 1 --family "$family" --filters "$filters" --blocks "$blocks" \
     --scale "$scale" --skip-mode "$skip_mode" \
     --steps "$steps" --eval-every 2000 --batch "$batch" \
@@ -98,7 +116,7 @@ train_stage2_soup() {
   # shellcheck disable=SC2086
   python3 -u "$REPO_DIR/training/train_clean_stills.py" \
     --train-manifest "$DATA_DIR/train-manifest.json" --train-frames "$DATA_DIR/frames" \
-    --val-manifest "$DATA_DIR/val-manifest.json" --val-frames "$DATA_DIR/frames" \
+    --val-manifest "$VAL_MANIFEST" --val-frames "$DATA_DIR/frames" \
     --stage 2 --init-from "$stage1_npz" --soup-with "$stage1_npz" \
     --stage2-raw-output "$raw_out" \
     --family "$family" --filters "$filters" --blocks "$blocks" \
@@ -113,18 +131,19 @@ train_stage2_soup() {
 }
 
 # =============================================================================
-# Phase A: Skip-mode ablation (C3F8 & C4F32 bilinear vs catmull_rom)
+# Phase A: Skip-mode ablation (C3F8 & C4F32 bilinear vs catmull_rom, paired CIs)
 # =============================================================================
 if [ "$PHASE" = "all" ] || [ "$PHASE" = "A" ]; then
   log "=== PHASE A: Skip-mode ablation (C3F8 & C4F32 bilinear vs catmull_rom) ==="
   for sm in bilinear catmull_rom; do
-    train_stage1 "Ablation_C3F8_${sm}"  "c" 8  3 2 "$sm" 8000 8e-4 128 0 32 "$CKPT_DIR/ablation_skip/ArtCNN_C3F8_${sm}.npz"
-    train_stage1 "Ablation_C4F32_${sm}" "c" 32 4 2 "$sm" 8000 6e-4 128 0 32 "$CKPT_DIR/ablation_skip/ArtCNN_C4F32_${sm}.npz"
+    train_stage1 "Ablation_C3F8_${sm}"  "c" 8  3 2 "$sm" 8000 8e-4 128 0 32 "$CKPT_DIR/ablation_skip/${sm}/ArtCNN_C3F8.npz"
+    train_stage1 "Ablation_C4F32_${sm}" "c" 32 4 2 "$sm" 8000 6e-4 128 0 32 "$CKPT_DIR/ablation_skip/${sm}/ArtCNN_C4F32.npz"
   done
   python3 -u "$REPO_DIR/training/eval_pareto.py" \
     --scale 2 \
-    --ckpt-dir "$CKPT_DIR/ablation_skip" \
-    --holdout-manifest "$DATA_DIR/val-manifest.json" \
+    --ckpt-dir "$CKPT_DIR/ablation_skip/catmull_rom" \
+    --baseline-dir "$CKPT_DIR/ablation_skip/bilinear" \
+    --holdout-manifest "$VAL_MANIFEST" \
     --frames-dir "$DATA_DIR/frames" \
     --output "$CKPT_DIR/ablation_skip/dev_skip_ablation.json" | tee "$LOG_DIR/phase_a_eval.log"
   hf_upload "$CKPT_DIR/ablation_skip/dev_skip_ablation.json" "eval/dev_skip_ablation.json"
@@ -156,15 +175,27 @@ if [ "$PHASE" = "all" ] || [ "$PHASE" = "B" ]; then
   train_stage1     "R6F48_2x"  "r" 48 6 2 "$SKIP_MODE" 28000 5e-4 128 192 24 "$S1_R6F48" "$TEACHER_2X"
   train_stage2_soup "R6F48_2x" "r" 48 6 2 "$SKIP_MODE"  6000 6e-5 192 16 "$S1_R6F48" "$OUT_R6F48" "$TEACHER_2X"
 
-  log "=== Phase B Sealed 2x Holdout Eval (vs baseline checkpoints) ==="
+  log "=== Phase B Sealed 2x Holdout Eval (v2 121-image apples-to-apples vs baseline checkpoints) ==="
   python3 -u "$REPO_DIR/training/eval_pareto.py" \
     --scale 2 \
     --ckpt-dir "$CKPT_DIR/final_2x" \
     --baseline-dir "$REPO_DIR/training/checkpoints" \
-    --holdout-manifest "$DATA_DIR/holdout-manifest.json" \
+    --holdout-manifest "$HOLDOUT_V2_MANIFEST" \
     --frames-dir "$DATA_DIR/frames" \
-    --output "$CKPT_DIR/final_2x/pareto_results_2x.json" | tee "$LOG_DIR/phase_b_eval.log"
+    --output "$CKPT_DIR/final_2x/pareto_results_2x.json" | tee "$LOG_DIR/phase_b_eval_v2.log"
   hf_upload "$CKPT_DIR/final_2x/pareto_results_2x.json" "eval/pareto_results_2x.json"
+
+  if [ -f "$HOLDOUT_V3_MANIFEST" ]; then
+    log "=== Phase B Sealed 2x Holdout Eval (v3 210-image fresh sealed holdout) ==="
+    python3 -u "$REPO_DIR/training/eval_pareto.py" \
+      --scale 2 \
+      --ckpt-dir "$CKPT_DIR/final_2x" \
+      --baseline-dir "$REPO_DIR/training/checkpoints" \
+      --holdout-manifest "$HOLDOUT_V3_MANIFEST" \
+      --frames-dir "$DATA_DIR/frames" \
+      --output "$CKPT_DIR/final_2x/pareto_results_2x_v3.json" | tee "$LOG_DIR/phase_b_eval_v3.log"
+    hf_upload "$CKPT_DIR/final_2x/pareto_results_2x_v3.json" "eval/pareto_results_2x_v3.json"
+  fi
 fi
 
 # =============================================================================
@@ -187,15 +218,27 @@ if [ "$PHASE" = "all" ] || [ "$PHASE" = "C" ]; then
   train_stage1     "C4F32_4x"  "c" 32 4 4 "$SKIP_MODE" 28000 6e-4 192 256 32 "$S1_C4F32_4X" "$TEACHER_4X"
   train_stage2_soup "C4F32_4x" "c" 32 4 4 "$SKIP_MODE"  6000 8e-5 256 24 "$S1_C4F32_4X" "$OUT_C4F32_4X" "$TEACHER_4X"
 
-  log "=== Phase C Sealed 4x Holdout Eval (native 4x vs chained 2x->2x) ==="
+  log "=== Phase C Sealed 4x Holdout Eval (v2 121-image: native 4x vs chained 2x->2x) ==="
   python3 -u "$REPO_DIR/training/eval_pareto.py" \
     --scale 4 \
     --ckpt-dir "$CKPT_DIR/final_4x" \
     --chained-2x-dir "$CKPT_DIR/final_2x" \
-    --holdout-manifest "$DATA_DIR/holdout-manifest.json" \
+    --holdout-manifest "$HOLDOUT_V2_MANIFEST" \
     --frames-dir "$DATA_DIR/frames" \
-    --output "$CKPT_DIR/final_4x/pareto_results_4x.json" | tee "$LOG_DIR/phase_c_eval.log"
+    --output "$CKPT_DIR/final_4x/pareto_results_4x.json" | tee "$LOG_DIR/phase_c_eval_v2.log"
   hf_upload "$CKPT_DIR/final_4x/pareto_results_4x.json" "eval/pareto_results_4x.json"
+
+  if [ -f "$HOLDOUT_V3_MANIFEST" ]; then
+    log "=== Phase C Sealed 4x Holdout Eval (v3 210-image fresh sealed holdout) ==="
+    python3 -u "$REPO_DIR/training/eval_pareto.py" \
+      --scale 4 \
+      --ckpt-dir "$CKPT_DIR/final_4x" \
+      --chained-2x-dir "$CKPT_DIR/final_2x" \
+      --holdout-manifest "$HOLDOUT_V3_MANIFEST" \
+      --frames-dir "$DATA_DIR/frames" \
+      --output "$CKPT_DIR/final_4x/pareto_results_4x_v3.json" | tee "$LOG_DIR/phase_c_eval_v3.log"
+    hf_upload "$CKPT_DIR/final_4x/pareto_results_4x_v3.json" "eval/pareto_results_4x_v3.json"
+  fi
 fi
 
 log "=== ALL REQUESTED PHASES ($PHASE) COMPLETE ==="

@@ -27,6 +27,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
+from eval_pareto import _build_artist_clusters, _paired_bootstrap_ci
 from models import ArtCNNRGB, ArtCNNRGBConfig
 from perceptual import (
     AlexNetLPIPS,
@@ -255,6 +256,36 @@ def _pareto_score(metrics: Dict[str, float]) -> float:
     )
 
 
+SOUP_ALPHAS: Tuple[float, ...] = (0.0, 0.25, 0.50, 0.75, 1.0)
+SSIM_GUARDRAIL: float = 0.003
+
+
+def _passes_ci_guardrail(
+    cand_metrics: Dict[str, float],
+    cand_per_img_psnr: np.ndarray,
+    stage1_val_ssim: float,
+    stage1_per_img_psnr: np.ndarray,
+    val_clusters: Optional[List[str]],
+    psnr_guardrail: float = 0.35,
+    ssim_guardrail: float = SSIM_GUARDRAIL,
+) -> Tuple[bool, Dict[str, float]]:
+    """CI-aware Stage-2 / soup guardrail requiring artist-clustered ci95_lo >= -psnr_guardrail and SSIM retention."""
+    diffs = cand_per_img_psnr - stage1_per_img_psnr
+    if np.allclose(diffs, 0.0):
+        ci = {
+            "mean_delta": 0.0,
+            "ci95_lo": 0.0,
+            "ci95_hi": 0.0,
+            "p_value": 1.0,
+            "n_clusters": len(set(val_clusters)) if val_clusters else len(diffs),
+            "n_frames": int(len(diffs)),
+        }
+    else:
+        ci = _paired_bootstrap_ci(diffs, clusters=val_clusters)
+    ok = (ci["ci95_lo"] >= -psnr_guardrail) and (cand_metrics["ssim"] >= stage1_val_ssim - ssim_guardrail)
+    return ok, ci
+
+
 @torch.no_grad()
 def evaluate_clean_frames(
     model: ArtCNNRGB,
@@ -263,30 +294,38 @@ def evaluate_clean_frames(
     scale: int = 2,
     lpips_fn: Optional[AlexNetLPIPS] = None,
     dists_fn: Optional[DISTS] = None,
-) -> Dict[str, float]:
+    return_per_image: bool = False,
+) -> Dict[str, float] | Tuple[Dict[str, float], np.ndarray]:
     model.eval()
     kernels = [cv2.INTER_AREA, cv2.INTER_CUBIC, cv2.INTER_LANCZOS4]
     psnrs, ssims, lpipss, distss = [], [], [], []
+    per_img_psnr: List[float] = []
     for hr in frames:
         h, w, _ = hr.shape
         hr_t = torch.from_numpy(hr.transpose(2, 0, 1).astype(np.float32) / 255.0).unsqueeze(0).to(device)
+        img_p: List[float] = []
         for interp in kernels:
             lr = cv2.resize(hr, (w // scale, h // scale), interpolation=interp)
             lr_t = torch.from_numpy(lr.transpose(2, 0, 1).astype(np.float32) / 255.0).unsqueeze(0).to(device)
             pred = model(lr_t).clamp(0.0, 1.0)
             mse = float(F.mse_loss(pred, hr_t).item())
-            psnrs.append(10.0 * math.log10(1.0 / max(mse, 1e-12)))
+            p_val = 10.0 * math.log10(1.0 / max(mse, 1e-12))
+            psnrs.append(p_val)
+            img_p.append(p_val)
             ssims.append(float(ssim_map(pred, hr_t)[0].mean().item()))
             if lpips_fn is not None:
                 lpipss.append(float(lpips_fn(pred, hr_t).mean().item()))
             if dists_fn is not None:
                 distss.append(float(dists_fn(pred, hr_t).mean().item()))
+        per_img_psnr.append(float(np.mean(img_p)))
     out: Dict[str, float] = {"psnr": float(np.mean(psnrs)), "ssim": float(np.mean(ssims))}
     if lpipss:
         out["lpips"] = float(np.mean(lpipss))
     if distss:
         out["dists"] = float(np.mean(distss))
     out["pareto"] = _pareto_score(out)
+    if return_per_image:
+        return out, np.array(per_img_psnr, dtype=np.float64)
     return out
 
 
@@ -301,8 +340,9 @@ def run_dev_pareto_soup(
     lpips_fn: Optional[AlexNetLPIPS],
     dists_fn: Optional[DISTS],
     psnr_guardrail: float = 0.35,
+    val_clusters: Optional[List[str]] = None,
 ) -> Tuple[float, Dict[str, float]]:
-    """Sweep weight-space interpolation alpha between Stage-1 and Stage-2 folded .npz checkpoints on dev val."""
+    """Sweep 5-point coarse weight-space interpolation alpha between Stage-1 and Stage-2 with CI-aware guardrails."""
     with np.load(stage1_npz) as d1, np.load(stage2_npz) as d2:
         s1 = {k: d1[k].copy() for k in d1.files}
         s2 = {k: d2[k].copy() for k in d2.files}
@@ -311,8 +351,8 @@ def run_dev_pareto_soup(
     cfg = ArtCNNRGBConfig(**cfg_dict)
     eval_model = ArtCNNRGB(cfg, use_ecb=False).to(device).eval()
 
-    alphas = [0.0, 0.15, 0.30, 0.45, 0.60, 0.75, 0.90, 1.0]
-    rows: List[Tuple[float, Dict[str, float], Dict[str, np.ndarray]]] = []
+    alphas = list(SOUP_ALPHAS)
+    rows: List[Tuple[float, Dict[str, float], np.ndarray, Dict[str, np.ndarray]]] = []
 
     print(f"\n=== Dev Pareto Model Soup ({stage1_npz.name} <-> {stage2_npz.name}) ===", flush=True)
     for alpha in alphas:
@@ -334,25 +374,41 @@ def run_dev_pareto_soup(
         eval_model.features.conv.weight.copy_(torch.from_numpy(blended["features.W"]).to(device))
         eval_model.features.conv.bias.copy_(torch.from_numpy(blended["features.b"]).to(device))
 
-        metrics = evaluate_clean_frames(eval_model, val_frames, device, scale=scale, lpips_fn=lpips_fn, dists_fn=dists_fn)
-        rows.append((alpha, metrics, blended))
+        metrics, per_img_psnr = evaluate_clean_frames(
+            eval_model, val_frames, device, scale=scale, lpips_fn=lpips_fn, dists_fn=dists_fn, return_per_image=True
+        )
+        rows.append((alpha, metrics, per_img_psnr, blended))
+
+    stage1_ssim = rows[0][1]["ssim"]
+    stage1_per_img_psnr = rows[0][2]
+    eligible: List[Tuple[float, Dict[str, float], np.ndarray, Dict[str, np.ndarray]]] = []
+    for row in rows:
+        alpha, metrics, per_img_psnr, _ = row
+        ok, ci = _passes_ci_guardrail(
+            metrics,
+            per_img_psnr,
+            stage1_val_ssim=stage1_ssim,
+            stage1_per_img_psnr=stage1_per_img_psnr,
+            val_clusters=val_clusters,
+            psnr_guardrail=psnr_guardrail,
+        )
+        if ok:
+            eligible.append(row)
         lp_s = f" lpips={metrics['lpips']:.5f}" if "lpips" in metrics else ""
         ds_s = f" dists={metrics['dists']:.5f}" if "dists" in metrics else ""
         print(
-            f"  alpha={alpha:4.2f}  psnr={metrics['psnr']:.3f}  ssim={metrics['ssim']:.5f}"
-            f"{lp_s}{ds_s}  pareto={metrics['pareto']:.3f}",
+            f"  alpha={alpha:4.2f}  psnr={metrics['psnr']:.3f} (ci95_lo={ci['ci95_lo']:+.3f})  "
+            f"ssim={metrics['ssim']:.5f}{lp_s}{ds_s}  pareto={metrics['pareto']:.3f}  guard={'PASS' if ok else 'FAIL'}",
             flush=True,
         )
 
-    stage1_psnr = rows[0][1]["psnr"]
-    min_psnr = stage1_psnr - psnr_guardrail
-    eligible = [r for r in rows if r[1]["psnr"] >= min_psnr]
-    best_alpha, best_metrics, best_sd = max(eligible or rows, key=lambda r: r[1]["pareto"])
+    best_alpha, best_metrics, _, best_sd = max(eligible or [rows[0]], key=lambda r: r[1]["pareto"])
     output_npz.parent.mkdir(parents=True, exist_ok=True)
     np.savez(output_npz, **best_sd)
     print(
         f"Selected dev soup alpha={best_alpha:.2f} (psnr={best_metrics['psnr']:.3f}, "
-        f"guardrail>={min_psnr:.3f}, pareto={best_metrics['pareto']:.3f}) -> {output_npz}",
+        f"ci95_lo>={-psnr_guardrail:+.2f}, ssim>={stage1_ssim - SSIM_GUARDRAIL:.5f}, "
+        f"pareto={best_metrics['pareto']:.3f}) -> {output_npz}",
         flush=True,
     )
     return best_alpha, best_metrics
@@ -442,9 +498,13 @@ def main() -> None:
     torch.backends.cudnn.benchmark = True
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    val_frames = load_frames_from_manifest(
-        args.val_manifest, args.val_frames, limit=(args.val_limit or None), scale=args.scale
-    )
+    val_entries_all = json.loads(args.val_manifest.read_text(encoding="utf-8"))
+    val_entries = [e for e in val_entries_all if (args.val_frames / e["file"]).exists()]
+    if args.val_limit and args.val_limit > 0:
+        val_entries = val_entries[: args.val_limit]
+    val_clusters = _build_artist_clusters(val_entries)
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        val_frames = list(ex.map(lambda e: _load_rgb_frame(args.val_frames / e["file"], scale=args.scale), val_entries))
     train_paths, train_weights = load_manifest_paths(
         args.train_manifest, args.train_frames, exclude_group=args.exclude_group
     )
@@ -538,19 +598,31 @@ def main() -> None:
     elif args.stage == 2:
         print("WARNING: Stage 2 requested but LPIPS weights not found; continuing without LPIPS.", flush=True)
 
-    # Frozen Stage-1 reference model for LDL artifact loss and Stage-2 PSNR guardrail
+    # Frozen Stage-1 reference model for LDL artifact loss and CI-aware Stage-2 guardrail
     stage1_ref: Optional[torch.nn.Module] = None
     stage1_val_psnr: Optional[float] = None
+    stage1_val_ssim: Optional[float] = None
+    stage1_per_img_psnr: Optional[np.ndarray] = None
     if args.stage == 2 and args.init_from is not None:
         ref_raw = ArtCNNRGB.from_npz(args.init_from).to(device).eval()
         ref_raw.requires_grad_(False)
-        ref_metrics = evaluate_clean_frames(ref_raw, val_frames, device, scale=args.scale, lpips_fn=val_lpips_fn, dists_fn=val_dists_fn)
+        ref_metrics, stage1_per_img_psnr = evaluate_clean_frames(
+            ref_raw,
+            val_frames,
+            device,
+            scale=args.scale,
+            lpips_fn=val_lpips_fn,
+            dists_fn=val_dists_fn,
+            return_per_image=True,
+        )
         stage1_val_psnr = ref_metrics["psnr"]
+        stage1_val_ssim = ref_metrics["ssim"]
         lp_s = f" lpips={ref_metrics['lpips']:.5f}" if "lpips" in ref_metrics else ""
         ds_s = f" dists={ref_metrics['dists']:.5f}" if "dists" in ref_metrics else ""
         print(
             f"Stage-1 reference ({args.init_from.name}): val_psnr={stage1_val_psnr:.3f} "
-            f"val_ssim={ref_metrics['ssim']:.5f}{lp_s}{ds_s} (guardrail>={stage1_val_psnr - args.psnr_guardrail:.3f})",
+            f"val_ssim={stage1_val_ssim:.5f}{lp_s}{ds_s} "
+            f"(CI guardrail: ci95_lo>={-args.psnr_guardrail:+.2f}, ssim>={stage1_val_ssim - SSIM_GUARDRAIL:.5f})",
             flush=True,
         )
         if device.type == "cuda":
@@ -667,29 +739,48 @@ def main() -> None:
             if step % args.eval_every == 0 or step == args.steps:
                 saved = {k: v.clone() for k, v in model.state_dict().items()}
                 model.load_state_dict(ema_state)
-                metrics = evaluate_clean_frames(
-                    model, val_frames, device, scale=args.scale, lpips_fn=val_lpips_fn, dists_fn=val_dists_fn
+                metrics, cand_per_img_psnr = evaluate_clean_frames(
+                    model,
+                    val_frames,
+                    device,
+                    scale=args.scale,
+                    lpips_fn=val_lpips_fn,
+                    dists_fn=val_dists_fn,
+                    return_per_image=True,
                 )
                 dt = time.time() - t0
+                if args.stage == 1:
+                    sel_score = metrics["psnr"]
+                    passes_guard = True
+                    ci_s = ""
+                else:
+                    sel_score = metrics["pareto"]
+                    if stage1_per_img_psnr is not None and stage1_val_ssim is not None:
+                        passes_guard, ci = _passes_ci_guardrail(
+                            metrics,
+                            cand_per_img_psnr,
+                            stage1_val_ssim=stage1_val_ssim,
+                            stage1_per_img_psnr=stage1_per_img_psnr,
+                            val_clusters=val_clusters,
+                            psnr_guardrail=args.psnr_guardrail,
+                        )
+                        ci_s = f" ci95_lo={ci['ci95_lo']:+.3f} guard={'PASS' if passes_guard else 'FAIL'}"
+                    else:
+                        passes_guard = True
+                        ci_s = ""
+
                 lp_s = f" val_lpips={metrics['lpips']:.5f}" if "lpips" in metrics else ""
                 ds_s = f" val_dists={metrics['dists']:.5f}" if "dists" in metrics else ""
                 print(
                     f"[{cfg.arch_name()} s{args.stage} {args.scale}x] step {step}/{args.steps} ({dt:.1f}s) "
                     f"loss={loss.item():.4f} val_psnr={metrics['psnr']:.3f} val_ssim={metrics['ssim']:.5f}"
-                    f"{lp_s}{ds_s} pareto={metrics['pareto']:.3f}",
+                    f"{lp_s}{ds_s} pareto={metrics['pareto']:.3f}{ci_s}",
                     flush=True,
                 )
 
                 if metrics["psnr"] > best_fallback_psnr:
                     best_fallback_psnr = metrics["psnr"]
                     best_fallback_state = {k: v.detach().cpu().clone() for k, v in ema_state.items()}
-
-                if args.stage == 1:
-                    sel_score = metrics["psnr"]
-                    passes_guard = True
-                else:
-                    sel_score = metrics["pareto"]
-                    passes_guard = (stage1_val_psnr is None) or (metrics["psnr"] >= stage1_val_psnr - args.psnr_guardrail)
 
                 if passes_guard and sel_score > best_score:
                     best_score = sel_score
@@ -726,6 +817,7 @@ def main() -> None:
             lpips_fn=val_lpips_fn,
             dists_fn=val_dists_fn,
             psnr_guardrail=args.psnr_guardrail,
+            val_clusters=val_clusters,
         )
 
 
