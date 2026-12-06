@@ -1,86 +1,178 @@
 {
-  "frames": 96,
+  "frames": 121,
   "models": [
     {
-      "area_psnr": 36.257125877823064,
-      "area_ssim": 0.9632784730444351,
-      "area_lpips": 0.09338548523373902,
-      "area_dists": 0.11045489398141702,
-      "bicubic_psnr": 37.186545263059195,
-      "bicubic_ssim": 0.9690959670891365,
-      "bicubic_lpips": 0.07118384962571629,
-      "bicubic_dists": 0.09201741218566895,
-      "lanczos4_psnr": 36.83535543304181,
-      "lanczos4_ssim": 0.9670494571328163,
-      "lanczos4_lpips": 0.07483616840909235,
-      "lanczos4_dists": 0.09669212562342484,
-      "mean_psnr": 36.75967552464136,
-      "mean_ssim": 0.9664746324221293,
-      "mean_lpips": 0.07980183442284922,
-      "mean_dists": 0.0997214772635036,
+      "area_psnr": 30.84762610700551,
+      "area_ssim": 0.9393315334950597,
+      "area_lpips": 0.117769949107377,
+      "area_dists": 0.11760517930196336,
+      "bicubic_psnr": 31.643963747557894,
+      "bicubic_ssim": 0.9478551489262541,
+      "bicubic_lpips": 0.0966992500923143,
+      "bicubic_dists": 0.10245904597369107,
+      "lanczos4_psnr": 31.32674827053908,
+      "lanczos4_ssim": 0.9445786801251498,
+      "lanczos4_lpips": 0.1028793499427886,
+      "lanczos4_dists": 0.10944617287186552,
+      "mean_psnr": 31.272779375034162,
+      "mean_ssim": 0.9439217875154879,
+      "mean_lpips": 0.10578284971415997,
+      "mean_dists": 0.10983679938250666,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 29.337,
+          "ssim": 0.93028,
+          "lpips": 0.1186,
+          "dists": 0.10869
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 31.562,
+          "ssim": 0.93855,
+          "lpips": 0.11501,
+          "dists": 0.11429
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 31.797,
+          "ssim": 0.95502,
+          "lpips": 0.09117,
+          "dists": 0.10587
+        }
+      },
       "id": "Bilinear",
       "params": 0,
       "macs_per_px": 0
     },
     {
-      "area_psnr": 38.00473031249217,
-      "area_ssim": 0.9721835895131031,
-      "area_lpips": 0.0677233625659331,
-      "area_dists": 0.07964910504718621,
-      "bicubic_psnr": 38.27224072853863,
-      "bicubic_ssim": 0.9732630973060926,
-      "bicubic_lpips": 0.057439884447376244,
-      "bicubic_dists": 0.07000342632333438,
-      "lanczos4_psnr": 37.84941500755877,
-      "lanczos4_ssim": 0.9708089536676804,
-      "lanczos4_lpips": 0.06188210696078992,
-      "lanczos4_dists": 0.07548233432074387,
-      "mean_psnr": 38.04212868286319,
-      "mean_ssim": 0.9720852134956254,
-      "mean_lpips": 0.062348451324699745,
-      "mean_dists": 0.07504495523042148,
+      "area_psnr": 32.48564259012445,
+      "area_ssim": 0.9530215923451195,
+      "area_lpips": 0.09161450459875843,
+      "area_dists": 0.0896473492472625,
+      "bicubic_psnr": 32.76311357793631,
+      "bicubic_ssim": 0.9549655091664022,
+      "bicubic_lpips": 0.08462157329806119,
+      "bicubic_dists": 0.08338329713206646,
+      "lanczos4_psnr": 32.310937504046905,
+      "lanczos4_ssim": 0.9507872959799017,
+      "lanczos4_lpips": 0.09327751705961779,
+      "lanczos4_dists": 0.09135721586952525,
+      "mean_psnr": 32.51989789070256,
+      "mean_ssim": 0.9529247991638078,
+      "mean_lpips": 0.08983786498547913,
+      "mean_dists": 0.08812928741628474,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 30.543,
+          "ssim": 0.94318,
+          "lpips": 0.10162,
+          "dists": 0.08806
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 32.721,
+          "ssim": 0.94733,
+          "lpips": 0.09748,
+          "dists": 0.09139
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 33.149,
+          "ssim": 0.96261,
+          "lpips": 0.07725,
+          "dists": 0.0849
+        }
+      },
       "id": "Bicubic",
       "params": 0,
       "macs_per_px": 0
     },
     {
-      "area_psnr": 38.2816742154367,
-      "area_ssim": 0.9721513669937849,
-      "area_lpips": 0.06805050733479827,
-      "area_dists": 0.07401982384423415,
-      "bicubic_psnr": 38.23435926380238,
-      "bicubic_ssim": 0.9703057029594978,
-      "bicubic_lpips": 0.06434430608593782,
-      "bicubic_dists": 0.06813522676626842,
-      "lanczos4_psnr": 37.713756496493694,
-      "lanczos4_ssim": 0.9671874145666758,
-      "lanczos4_lpips": 0.06977822853756759,
-      "lanczos4_dists": 0.07390987562636535,
-      "mean_psnr": 38.07659665857759,
-      "mean_ssim": 0.9698814948399862,
-      "mean_lpips": 0.06739101398610121,
-      "mean_dists": 0.07202164207895596,
+      "area_psnr": 32.73216944556569,
+      "area_ssim": 0.9527287108839051,
+      "area_lpips": 0.09302576194124773,
+      "area_dists": 0.08420532794038127,
+      "bicubic_psnr": 32.69529266684457,
+      "bicubic_ssim": 0.9499205020833607,
+      "bicubic_lpips": 0.09398580933651648,
+      "bicubic_dists": 0.08169017695198375,
+      "lanczos4_psnr": 32.13816163803538,
+      "lanczos4_ssim": 0.9446731761467358,
+      "lanczos4_lpips": 0.10436034110213115,
+      "lanczos4_dists": 0.08990234333621569,
+      "mean_psnr": 32.52187458348188,
+      "mean_ssim": 0.9491074630380005,
+      "mean_lpips": 0.09712397079329844,
+      "mean_dists": 0.0852659494095269,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 30.536,
+          "ssim": 0.9385,
+          "lpips": 0.11049,
+          "dists": 0.0846
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 32.699,
+          "ssim": 0.94337,
+          "lpips": 0.10547,
+          "dists": 0.08848
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 33.179,
+          "ssim": 0.9593,
+          "lpips": 0.08316,
+          "dists": 0.08234
+        }
+      },
       "id": "Lanczos4",
       "params": 0,
       "macs_per_px": 0
     },
     {
-      "area_psnr": 40.08439901150643,
-      "area_ssim": 0.9793276321142912,
-      "area_lpips": 0.03420484514451042,
-      "area_dists": 0.050733281299471855,
-      "bicubic_psnr": 38.31693457141589,
-      "bicubic_ssim": 0.9736171377201875,
-      "bicubic_lpips": 0.043509106598018356,
-      "bicubic_dists": 0.055550310760736465,
-      "lanczos4_psnr": 37.722621509212104,
-      "lanczos4_ssim": 0.9699053689837456,
-      "lanczos4_lpips": 0.05085472406062763,
-      "lanczos4_dists": 0.06344945666690667,
-      "mean_psnr": 38.70798503071148,
-      "mean_ssim": 0.9742833796060748,
-      "mean_lpips": 0.042856225267718796,
-      "mean_dists": 0.05657768290903833,
+      "area_psnr": 35.6045799316439,
+      "area_ssim": 0.9666855438681673,
+      "area_lpips": 0.02471077143337793,
+      "area_dists": 0.031995129486746036,
+      "bicubic_psnr": 33.47811168917103,
+      "bicubic_ssim": 0.9581767438857023,
+      "bicubic_lpips": 0.03959110834104709,
+      "bicubic_dists": 0.04030268448443452,
+      "lanczos4_psnr": 32.7462870551004,
+      "lanczos4_ssim": 0.9520986764884192,
+      "lanczos4_lpips": 0.05085675285220885,
+      "lanczos4_dists": 0.05163598159127984,
+      "mean_psnr": 33.94299289197178,
+      "mean_ssim": 0.958986988080763,
+      "mean_lpips": 0.03838621087554463,
+      "mean_dists": 0.0413112651874868,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 32.071,
+          "ssim": 0.95322,
+          "lpips": 0.04103,
+          "dists": 0.04014
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 33.986,
+          "ssim": 0.95155,
+          "lpips": 0.04386,
+          "dists": 0.04416
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 34.687,
+          "ssim": 0.96885,
+          "lpips": 0.0318,
+          "dists": 0.03896
+        }
+      },
       "id": "ArtCNN_C3F8_Clean",
       "arch": "C3F8",
       "params": 3460,
@@ -88,22 +180,45 @@
       "pareto_optimal": true
     },
     {
-      "area_psnr": 40.452209986257586,
-      "area_ssim": 0.9808903373777866,
-      "area_lpips": 0.029824812217460323,
-      "area_dists": 0.04557711134354273,
-      "bicubic_psnr": 38.59806180471293,
-      "bicubic_ssim": 0.9755347048242887,
-      "bicubic_lpips": 0.03860823226568755,
-      "bicubic_dists": 0.049393639589349426,
-      "lanczos4_psnr": 37.967477832930506,
-      "lanczos4_ssim": 0.9716968027253946,
-      "lanczos4_lpips": 0.045701168690963336,
-      "lanczos4_dists": 0.05755897549291452,
-      "mean_psnr": 39.00591654130034,
-      "mean_ssim": 0.9760406149758234,
-      "mean_lpips": 0.03804473772470374,
-      "mean_dists": 0.05084324214193556,
+      "area_psnr": 36.33660304974162,
+      "area_ssim": 0.9691761471023245,
+      "area_lpips": 0.02218839539838416,
+      "area_dists": 0.027027778389040105,
+      "bicubic_psnr": 33.69484228966812,
+      "bicubic_ssim": 0.9592295732379945,
+      "bicubic_lpips": 0.03837895945237934,
+      "bicubic_dists": 0.036627484254600585,
+      "lanczos4_psnr": 32.920194141185334,
+      "lanczos4_ssim": 0.9528554791261342,
+      "lanczos4_lpips": 0.048313296115225994,
+      "lanczos4_dists": 0.04595709585946454,
+      "mean_psnr": 34.31721316019836,
+      "mean_ssim": 0.9604203998221511,
+      "mean_lpips": 0.0362935503219965,
+      "mean_dists": 0.036537452834368406,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 32.439,
+          "ssim": 0.95527,
+          "lpips": 0.03827,
+          "dists": 0.03519
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 34.342,
+          "ssim": 0.95275,
+          "lpips": 0.04241,
+          "dists": 0.04004
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 35.081,
+          "ssim": 0.97026,
+          "lpips": 0.02935,
+          "dists": 0.03361
+        }
+      },
       "id": "ArtCNN_C4F16_Clean",
       "arch": "C4F16",
       "params": 13852,
@@ -111,22 +226,45 @@
       "pareto_optimal": true
     },
     {
-      "area_psnr": 41.04733674269648,
-      "area_ssim": 0.9828682125856479,
-      "area_lpips": 0.024471342158600844,
-      "area_dists": 0.03951377856234709,
-      "bicubic_psnr": 38.905076259311414,
-      "bicubic_ssim": 0.9775315920511881,
-      "bicubic_lpips": 0.033230324304895476,
-      "bicubic_dists": 0.04247164105375608,
-      "lanczos4_psnr": 38.19928767680699,
-      "lanczos4_ssim": 0.9734821437547604,
-      "lanczos4_lpips": 0.040168737066172376,
-      "lanczos4_dists": 0.05108941160142422,
-      "mean_psnr": 39.38390022627163,
-      "mean_ssim": 0.9779606494638654,
-      "mean_lpips": 0.0326234678432229,
-      "mean_dists": 0.04435827707250913,
+      "area_psnr": 37.11323333497398,
+      "area_ssim": 0.9717803848676445,
+      "area_lpips": 0.020358925549629,
+      "area_dists": 0.023273134527127606,
+      "bicubic_psnr": 33.924399099352065,
+      "bicubic_ssim": 0.9612334533171221,
+      "bicubic_lpips": 0.037291026566454694,
+      "bicubic_dists": 0.033428088692594164,
+      "lanczos4_psnr": 33.138752244135866,
+      "lanczos4_ssim": 0.9547099889802538,
+      "lanczos4_lpips": 0.04647323108193549,
+      "lanczos4_dists": 0.04083901643753052,
+      "mean_psnr": 34.72546155948731,
+      "mean_ssim": 0.9625746090550068,
+      "mean_lpips": 0.03470772773267306,
+      "mean_dists": 0.032513413219084096,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 32.774,
+          "ssim": 0.95776,
+          "lpips": 0.03646,
+          "dists": 0.03145
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 34.765,
+          "ssim": 0.95498,
+          "lpips": 0.04114,
+          "dists": 0.03588
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 35.505,
+          "ssim": 0.97219,
+          "lpips": 0.02754,
+          "dists": 0.02959
+        }
+      },
       "id": "ArtCNN_C4F32_Clean",
       "arch": "C4F32",
       "params": 50732,
@@ -134,50 +272,322 @@
       "pareto_optimal": true
     },
     {
-      "area_psnr": 41.03271433769685,
-      "area_ssim": 0.9827002094437679,
-      "area_lpips": 0.025592910089471843,
-      "area_dists": 0.040260386963685356,
-      "bicubic_psnr": 38.92022029568128,
-      "bicubic_ssim": 0.9774052953968445,
-      "bicubic_lpips": 0.03353403811343014,
-      "bicubic_dists": 0.04243813765545686,
-      "lanczos4_psnr": 38.21254929076047,
-      "lanczos4_ssim": 0.9733545649796724,
-      "lanczos4_lpips": 0.040435633078838386,
-      "lanczos4_dists": 0.05113625464340051,
-      "mean_psnr": 39.38849464137954,
-      "mean_ssim": 0.9778200232734283,
-      "mean_lpips": 0.033187527093913455,
-      "mean_dists": 0.044611593087514244,
-      "id": "ArtCNN_R4F32_Clean",
-      "arch": "R4F32",
-      "params": 87724,
-      "macs_per_px": 87264,
-      "pareto_optimal": true
-    },
-    {
-      "area_psnr": 41.848772452544644,
-      "area_ssim": 0.9849743992090225,
-      "area_lpips": 0.020344399216507252,
-      "area_dists": 0.03355433667699496,
-      "bicubic_psnr": 39.23093819818894,
-      "bicubic_ssim": 0.9794938166936239,
-      "bicubic_lpips": 0.028460213473105494,
-      "bicubic_dists": 0.034845889235536255,
-      "lanczos4_psnr": 38.453526192306306,
-      "lanczos4_ssim": 0.9753091676781575,
-      "lanczos4_lpips": 0.034671778717893176,
-      "lanczos4_dists": 0.04309970450898012,
-      "mean_psnr": 39.84441228101329,
-      "mean_ssim": 0.9799257945269346,
-      "mean_lpips": 0.027825463802501976,
-      "mean_dists": 0.03716664347383711,
+      "area_psnr": 38.0388012591027,
+      "area_ssim": 0.9739772214377223,
+      "area_lpips": 0.018202159109271386,
+      "area_dists": 0.018658793169604844,
+      "bicubic_psnr": 34.244126535022446,
+      "bicubic_ssim": 0.9629458129898576,
+      "bicubic_lpips": 0.03472605117111782,
+      "bicubic_dists": 0.029889907718689972,
+      "lanczos4_psnr": 33.475323221265846,
+      "lanczos4_ssim": 0.9564756775690504,
+      "lanczos4_lpips": 0.042297836277664695,
+      "lanczos4_dists": 0.03489342553556458,
+      "mean_psnr": 35.25275033846366,
+      "mean_ssim": 0.96446623733221,
+      "mean_lpips": 0.0317420155193513,
+      "mean_dists": 0.027814042141286466,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 33.209,
+          "ssim": 0.95975,
+          "lpips": 0.03341,
+          "dists": 0.02756
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 35.27,
+          "ssim": 0.95688,
+          "lpips": 0.03853,
+          "dists": 0.03046
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 36.094,
+          "ssim": 0.97403,
+          "lpips": 0.02425,
+          "dists": 0.02528
+        }
+      },
       "id": "ArtCNN_R6F48_Clean",
       "arch": "R6F48",
       "params": 277020,
       "macs_per_px": 276048,
       "pareto_optimal": true
     }
-  ]
+  ],
+  "baseline_models": {
+    "ArtCNN_C3F8_Clean": {
+      "area_psnr": 34.192581577980775,
+      "area_ssim": 0.9610998714265745,
+      "area_lpips": 0.05061446848394703,
+      "area_dists": 0.06294553782329086,
+      "bicubic_psnr": 32.846162162497464,
+      "bicubic_ssim": 0.9529332104793264,
+      "bicubic_lpips": 0.0658175593380593,
+      "bicubic_dists": 0.06867348064075816,
+      "lanczos4_psnr": 32.1324105437571,
+      "lanczos4_ssim": 0.9467357697565694,
+      "lanczos4_lpips": 0.07959492183636782,
+      "lanczos4_dists": 0.08024652043649973,
+      "mean_psnr": 33.057051428078445,
+      "mean_ssim": 0.9535896172208235,
+      "mean_lpips": 0.06534231655279138,
+      "mean_dists": 0.07062184630018292,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 31.194,
+          "ssim": 0.94612,
+          "lpips": 0.07165,
+          "dists": 0.07067
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 33.146,
+          "ssim": 0.94641,
+          "lpips": 0.07316,
+          "dists": 0.07357
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 33.751,
+          "ssim": 0.96391,
+          "lpips": 0.05488,
+          "dists": 0.06765
+        }
+      }
+    },
+    "ArtCNN_C4F16_Clean": {
+      "area_psnr": 34.71448796808375,
+      "area_ssim": 0.9635687401472044,
+      "area_lpips": 0.04337607145170905,
+      "area_dists": 0.055273256518624046,
+      "bicubic_psnr": 33.31435792239857,
+      "bicubic_ssim": 0.9562010297105332,
+      "bicubic_lpips": 0.056601466888115425,
+      "bicubic_dists": 0.0594657275302351,
+      "lanczos4_psnr": 32.553262876485064,
+      "lanczos4_ssim": 0.9499176272676011,
+      "lanczos4_lpips": 0.06976452313579065,
+      "lanczos4_dists": 0.07152843623121907,
+      "mean_psnr": 33.52736958898913,
+      "mean_ssim": 0.9565624657084463,
+      "mean_lpips": 0.056580687158538374,
+      "mean_dists": 0.06208914009335941,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 31.661,
+          "ssim": 0.94997,
+          "lpips": 0.06188,
+          "dists": 0.06153
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 33.578,
+          "ssim": 0.94921,
+          "lpips": 0.06461,
+          "dists": 0.06551
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 34.261,
+          "ssim": 0.96668,
+          "lpips": 0.04632,
+          "dists": 0.0589
+        }
+      }
+    },
+    "ArtCNN_C4F32_Clean": {
+      "area_psnr": 35.439046229210696,
+      "area_ssim": 0.9664478489190094,
+      "area_lpips": 0.03546211858326184,
+      "area_dists": 0.04766884717074307,
+      "bicubic_psnr": 33.6753527500571,
+      "bicubic_ssim": 0.9588548334176875,
+      "bicubic_lpips": 0.04744612839657906,
+      "bicubic_dists": 0.04990481246601452,
+      "lanczos4_psnr": 32.84385995435936,
+      "lanczos4_ssim": 0.9523806616294482,
+      "lanczos4_lpips": 0.059945581203773,
+      "lanczos4_dists": 0.062088190524046086,
+      "mean_psnr": 33.98608631120906,
+      "mean_ssim": 0.9592277813220483,
+      "mean_lpips": 0.047617942727871294,
+      "mean_dists": 0.0532206167202679,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 32.134,
+          "ssim": 0.95345,
+          "lpips": 0.05189,
+          "dists": 0.05205
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 34.002,
+          "ssim": 0.9517,
+          "lpips": 0.05601,
+          "dists": 0.05739
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 34.748,
+          "ssim": 0.96918,
+          "lpips": 0.03743,
+          "dists": 0.04954
+        }
+      }
+    },
+    "ArtCNN_R6F48_Clean": {
+      "area_psnr": 36.239375422443544,
+      "area_ssim": 0.9691412867593371,
+      "area_lpips": 0.030065533459717637,
+      "area_dists": 0.04004893667441754,
+      "bicubic_psnr": 33.94475042678176,
+      "bicubic_ssim": 0.9608871468827744,
+      "bicubic_lpips": 0.04034207699712643,
+      "bicubic_dists": 0.04044206969994159,
+      "lanczos4_psnr": 33.07486189452068,
+      "lanczos4_ssim": 0.9543682253065188,
+      "lanczos4_lpips": 0.05153498220188189,
+      "lanczos4_dists": 0.051850538608456447,
+      "mean_psnr": 34.41966258124866,
+      "mean_ssim": 0.9614655529828768,
+      "mean_lpips": 0.04064753088624199,
+      "mean_dists": 0.0441138483276052,
+      "per_bucket": {
+        "cel_flat": {
+          "count": 21,
+          "psnr": 32.555,
+          "ssim": 0.95627,
+          "lpips": 0.04381,
+          "dists": 0.04218
+        },
+        "painterly_scenic": {
+          "count": 50,
+          "psnr": 34.4,
+          "ssim": 0.95374,
+          "lpips": 0.04937,
+          "dists": 0.04938
+        },
+        "standard": {
+          "count": 50,
+          "psnr": 35.222,
+          "ssim": 0.97138,
+          "lpips": 0.03059,
+          "dists": 0.03966
+        }
+      }
+    }
+  },
+  "paired_vs_baseline": {
+    "ArtCNN_C3F8_Clean": {
+      "psnr": {
+        "mean_delta": 0.88594,
+        "ci95_lo": 0.77773,
+        "ci95_hi": 0.99548,
+        "p_value": 0.0005
+      },
+      "ssim": {
+        "mean_delta": 0.0054,
+        "ci95_lo": 0.00463,
+        "ci95_hi": 0.00619,
+        "p_value": 0.0005
+      },
+      "lpips": {
+        "mean_delta": -0.02696,
+        "ci95_lo": -0.03022,
+        "ci95_hi": -0.02402,
+        "p_value": 0.0005
+      },
+      "dists": {
+        "mean_delta": -0.02931,
+        "ci95_lo": -0.03176,
+        "ci95_hi": -0.02674,
+        "p_value": 0.0005
+      }
+    },
+    "ArtCNN_C4F16_Clean": {
+      "psnr": {
+        "mean_delta": 0.78984,
+        "ci95_lo": 0.66493,
+        "ci95_hi": 0.91018,
+        "p_value": 0.0005
+      },
+      "ssim": {
+        "mean_delta": 0.00386,
+        "ci95_lo": 0.00309,
+        "ci95_hi": 0.00463,
+        "p_value": 0.0005
+      },
+      "lpips": {
+        "mean_delta": -0.02029,
+        "ci95_lo": -0.02317,
+        "ci95_hi": -0.01768,
+        "p_value": 0.0005
+      },
+      "dists": {
+        "mean_delta": -0.02555,
+        "ci95_lo": -0.02813,
+        "ci95_hi": -0.02294,
+        "p_value": 0.0005
+      }
+    },
+    "ArtCNN_C4F32_Clean": {
+      "psnr": {
+        "mean_delta": 0.73938,
+        "ci95_lo": 0.60049,
+        "ci95_hi": 0.87329,
+        "p_value": 0.0005
+      },
+      "ssim": {
+        "mean_delta": 0.00335,
+        "ci95_lo": 0.00256,
+        "ci95_hi": 0.00413,
+        "p_value": 0.0005
+      },
+      "lpips": {
+        "mean_delta": -0.01291,
+        "ci95_lo": -0.01531,
+        "ci95_hi": -0.01073,
+        "p_value": 0.0005
+      },
+      "dists": {
+        "mean_delta": -0.02071,
+        "ci95_lo": -0.02299,
+        "ci95_hi": -0.01845,
+        "p_value": 0.0005
+      }
+    },
+    "ArtCNN_R6F48_Clean": {
+      "psnr": {
+        "mean_delta": 0.83309,
+        "ci95_lo": 0.6891,
+        "ci95_hi": 0.97298,
+        "p_value": 0.0005
+      },
+      "ssim": {
+        "mean_delta": 0.003,
+        "ci95_lo": 0.00217,
+        "ci95_hi": 0.00386,
+        "p_value": 0.0005
+      },
+      "lpips": {
+        "mean_delta": -0.00891,
+        "ci95_lo": -0.01137,
+        "ci95_hi": -0.00682,
+        "p_value": 0.0005
+      },
+      "dists": {
+        "mean_delta": -0.0163,
+        "ci95_lo": -0.01931,
+        "ci95_hi": -0.01349,
+        "p_value": 0.0005
+      }
+    }
+  }
 }

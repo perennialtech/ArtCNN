@@ -292,16 +292,19 @@ class DISTS(nn.Module):
 
     def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """Return scalar mean DISTS distance over batch on [0, 1] tensors (0 = identical)."""
-        with torch.autocast("cuda", enabled=False):
-            feats_p = self._features(pred.float())
+        use_bf16 = pred.is_cuda and torch.cuda.is_bf16_supported()
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            feats_p = self._features(pred)
             with torch.no_grad():
-                feats_t = self._features(target.float())
+                feats_t = self._features(target)
         alphas = torch.split(self.alpha, self.chns, dim=1)
         betas = torch.split(self.beta, self.chns, dim=1)
         c1, c2 = 1e-6, 1e-6
         dist1 = 0.0
         dist2 = 0.0
         for fp, ft, a, b in zip(feats_p, feats_t, alphas, betas, strict=True):
+            fp = fp.float()
+            ft = ft.float()
             mp = fp.mean([2, 3], keepdim=True)
             mt = ft.mean([2, 3], keepdim=True)
             s1 = (2.0 * mp * mt + c1) / (mp * mp + mt * mt + c1)

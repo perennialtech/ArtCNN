@@ -12,15 +12,15 @@
       "manifest": "ArtCNN_C3F8_Clean.json",
       "weights": "ArtCNN_C3F8_Clean.bin",
       "weights_bytes": 13744,
-      "weights_sha256": "007b306cf874003b1302583ec94898cd16efbcb344bd00c6c400e448c14f35f4",
+      "weights_sha256": "a69d967a3f99a5e49412b3c71e17fb0f77913144aed603713de857d1017e1d4c",
       "weights_f16": "ArtCNN_C3F8_Clean.f16.bin",
       "weights_f16_bytes": 6872,
-      "weights_f16_sha256": "ed20620a1c3f49f8d3ef65c5872ccca3e1b9030b2217097c81c1bfa0c1f49c25",
+      "weights_f16_sha256": "475d77021229588742fd5ac9286269dd6d043ac30ebdd17bb6d979334f6b693d",
       "pareto": {
-        "psnr": 38.708,
-        "ssim": 0.97428,
-        "lpips": 0.04286,
-        "dists": 0.05658,
+        "psnr": 33.943,
+        "ssim": 0.95899,
+        "lpips": 0.03839,
+        "dists": 0.04131,
         "pareto_optimal": true
       }
     },
@@ -34,15 +34,15 @@
       "manifest": "ArtCNN_C4F16_Clean.json",
       "weights": "ArtCNN_C4F16_Clean.bin",
       "weights_bytes": 55152,
-      "weights_sha256": "332485fb6fd5a46890ab37cc317ac70f3158026a9e6cdc2200a2fcf0678e2d3c",
+      "weights_sha256": "c86d47a799886c09b22ee723b2c076ce7091dfe5ccc1655f2a84300a05109e91",
       "weights_f16": "ArtCNN_C4F16_Clean.f16.bin",
       "weights_f16_bytes": 27576,
-      "weights_f16_sha256": "93c810a6d93619ffa9a6dbc414d0e2451d73c6953a958038daee71ec06a89b65",
+      "weights_f16_sha256": "b5e72d7b73429acc68f5543537bc3aa9f2b752729321f7b5a0b041e3b1b578c4",
       "pareto": {
-        "psnr": 39.006,
-        "ssim": 0.97604,
-        "lpips": 0.03804,
-        "dists": 0.05084,
+        "psnr": 34.317,
+        "ssim": 0.96042,
+        "lpips": 0.03629,
+        "dists": 0.03654,
         "pareto_optimal": true
       }
     },
@@ -56,15 +56,15 @@
       "manifest": "ArtCNN_C4F32_Clean.json",
       "weights": "ArtCNN_C4F32_Clean.bin",
       "weights_bytes": 202416,
-      "weights_sha256": "6b9a1779dc5db209acd6eac7d327fdeba2b1db4453b0248f1cd789d7e659b6b8",
+      "weights_sha256": "c3ba0f8ef8b6a627cff4f428c2f5668ae2322b2d16e633a44632ccbd0ffdbac2",
       "weights_f16": "ArtCNN_C4F32_Clean.f16.bin",
       "weights_f16_bytes": 101208,
-      "weights_f16_sha256": "50f5036be6b4e4df16fb53a8fb9ed038a679a1d2bd4b530215286a560f689c19",
+      "weights_f16_sha256": "95bd328418c908669ce305ee9ec80f2225df857941ab694b3caaa124eae51876",
       "pareto": {
-        "psnr": 39.384,
-        "ssim": 0.97796,
-        "lpips": 0.03262,
-        "dists": 0.04436,
+        "psnr": 34.725,
+        "ssim": 0.96257,
+        "lpips": 0.03471,
+        "dists": 0.03251,
         "pareto_optimal": true
       }
     },
@@ -78,15 +78,15 @@
       "manifest": "ArtCNN_R6F48_Clean.json",
       "weights": "ArtCNN_R6F48_Clean.bin",
       "weights_bytes": 1106928,
-      "weights_sha256": "9b0b5e09fc7fa585aa4e9534e487f310dffa3d12db6360aafdcf11db18f30d1a",
+      "weights_sha256": "a226eb742a5ff69adae2c29f6d3b8dedfd84e3cdb69318c9be43677dcb02f132",
       "weights_f16": "ArtCNN_R6F48_Clean.f16.bin",
       "weights_f16_bytes": 553464,
-      "weights_f16_sha256": "8baa609d584cf3fe7d4082e07add8f999900f3fe1d10940df0cad6f0afa4abbe",
+      "weights_f16_sha256": "3994edf3f98ff8769f9019d1d2800fac316dc9e78aa8bc4647e171e6db51c2b0",
       "pareto": {
-        "psnr": 39.844,
-        "ssim": 0.97993,
-        "lpips": 0.02783,
-        "dists": 0.03717,
+        "psnr": 35.253,
+        "ssim": 0.96447,
+        "lpips": 0.03174,
+        "dists": 0.02781,
         "pareto_optimal": true
       }
     }

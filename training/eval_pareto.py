@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import json
 import math
 from pathlib import Path
-from typing import Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -22,26 +23,55 @@ from perceptual import AlexNetLPIPS, DISTS, find_dists_weights, find_lpips_weigh
 
 def _load_rgb(path: Path) -> np.ndarray:
     bgr = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise RuntimeError(f"Failed to read image: {path}")
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     h, w, _ = rgb.shape
     return rgb[: h - (h % 2), : w - (w % 2)]
 
 
+def _paired_bootstrap_ci(diffs: np.ndarray, n_boot: int = 2000, seed: int = 42) -> Dict[str, float]:
+    """Paired bootstrap 95% CI and two-sided sign-flip p-value at the image/artist cluster level."""
+    n = len(diffs)
+    mean = float(diffs.mean())
+    if n < 2:
+        return {"mean_delta": mean, "ci95_lo": mean, "ci95_hi": mean, "p_value": 1.0}
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, n, size=(n_boot, n))
+    boot_means = diffs[idx].mean(axis=1)
+    lo, hi = np.percentile(boot_means, [2.5, 97.5])
+    signs = rng.choice([-1.0, 1.0], size=(n_boot, n))
+    perm_means = (signs * diffs[None, :]).mean(axis=1)
+    p_val = float((np.abs(perm_means) >= abs(mean)).mean())
+    return {
+        "mean_delta": round(mean, 5),
+        "ci95_lo": round(float(lo), 5),
+        "ci95_hi": round(float(hi), 5),
+        "p_value": round(max(p_val, 1.0 / n_boot), 5),
+    }
+
+
 @torch.no_grad()
 def eval_model(
     model: ArtCNNRGB | None,
-    frames: List[np.ndarray],
+    items: List[Tuple[np.ndarray, str]],
     device: torch.device,
     lpips_fn: AlexNetLPIPS | None,
     dists_fn: DISTS | None,
     classical_interp: int | None = None,
-) -> Dict[str, float]:
+) -> Tuple[Dict[str, Any], Dict[str, np.ndarray]]:
     kernels = [("area", cv2.INTER_AREA), ("bicubic", cv2.INTER_CUBIC), ("lanczos4", cv2.INTER_LANCZOS4)]
     per_k: Dict[str, Dict[str, List[float]]] = {k: {"psnr": [], "ssim": [], "lpips": [], "dists": []} for k, _ in kernels}
+    per_img_psnr: List[float] = []
+    per_img_ssim: List[float] = []
+    per_img_lpips: List[float] = []
+    per_img_dists: List[float] = []
+    bucket_metrics: Dict[str, Dict[str, List[float]]] = defaultdict(lambda: {"psnr": [], "ssim": [], "lpips": [], "dists": []})
 
-    for hr in frames:
+    for hr, bucket in items:
         h, w, _ = hr.shape
         hr_t = torch.from_numpy(hr.transpose(2, 0, 1).astype(np.float32) / 255.0).unsqueeze(0).to(device)
+        img_p, img_s, img_l, img_d = [], [], [], []
         for k_name, interp in kernels:
             lr = cv2.resize(hr, (w // 2, h // 2), interpolation=interp)
             if model is not None:
@@ -52,14 +82,36 @@ def eval_model(
                 pred = torch.from_numpy(up.transpose(2, 0, 1).astype(np.float32) / 255.0).unsqueeze(0).to(device)
 
             mse = float(F.mse_loss(pred, hr_t).item())
-            per_k[k_name]["psnr"].append(10.0 * math.log10(1.0 / max(mse, 1e-12)))
-            per_k[k_name]["ssim"].append(float(ssim_map(pred, hr_t)[0].mean().item()))
+            psnr = 10.0 * math.log10(1.0 / max(mse, 1e-12))
+            ssim = float(ssim_map(pred, hr_t)[0].mean().item())
+            per_k[k_name]["psnr"].append(psnr)
+            per_k[k_name]["ssim"].append(ssim)
+            img_p.append(psnr)
+            img_s.append(ssim)
             if lpips_fn is not None:
-                per_k[k_name]["lpips"].append(float(lpips_fn(pred, hr_t).mean().item()))
+                lp = float(lpips_fn(pred, hr_t).mean().item())
+                per_k[k_name]["lpips"].append(lp)
+                img_l.append(lp)
             if dists_fn is not None:
-                per_k[k_name]["dists"].append(float(dists_fn(pred, hr_t).mean().item()))
+                ds = float(dists_fn(pred, hr_t).mean().item())
+                per_k[k_name]["dists"].append(ds)
+                img_d.append(ds)
 
-    out: Dict[str, float] = {}
+        mp, ms = float(np.mean(img_p)), float(np.mean(img_s))
+        per_img_psnr.append(mp)
+        per_img_ssim.append(ms)
+        bucket_metrics[bucket]["psnr"].append(mp)
+        bucket_metrics[bucket]["ssim"].append(ms)
+        if img_l:
+            ml = float(np.mean(img_l))
+            per_img_lpips.append(ml)
+            bucket_metrics[bucket]["lpips"].append(ml)
+        if img_d:
+            md = float(np.mean(img_d))
+            per_img_dists.append(md)
+            bucket_metrics[bucket]["dists"].append(md)
+
+    out: Dict[str, Any] = {}
     for k_name in per_k:
         out[f"{k_name}_psnr"] = float(np.mean(per_k[k_name]["psnr"]))
         out[f"{k_name}_ssim"] = float(np.mean(per_k[k_name]["ssim"]))
@@ -73,7 +125,26 @@ def eval_model(
         out["mean_lpips"] = float(np.mean([out[f"{k}_lpips"] for k, _ in kernels]))
     if dists_fn is not None:
         out["mean_dists"] = float(np.mean([out[f"{k}_dists"] for k, _ in kernels]))
-    return out
+
+    if len(bucket_metrics) > 1 or "default" not in bucket_metrics:
+        out["per_bucket"] = {
+            b: {
+                "count": len(v["psnr"]),
+                "psnr": round(float(np.mean(v["psnr"])), 3),
+                "ssim": round(float(np.mean(v["ssim"])), 5),
+                **({"lpips": round(float(np.mean(v["lpips"])), 5)} if v["lpips"] else {}),
+                **({"dists": round(float(np.mean(v["dists"])), 5)} if v["dists"] else {}),
+            }
+            for b, v in sorted(bucket_metrics.items())
+        }
+
+    per_img = {
+        "psnr": np.array(per_img_psnr, dtype=np.float64),
+        "ssim": np.array(per_img_ssim, dtype=np.float64),
+        **({"lpips": np.array(per_img_lpips, dtype=np.float64)} if per_img_lpips else {}),
+        **({"dists": np.array(per_img_dists, dtype=np.float64)} if per_img_dists else {}),
+    }
+    return out, per_img
 
 
 def main() -> None:
@@ -82,40 +153,48 @@ def main() -> None:
     parser.add_argument("--holdout-manifest", type=Path, required=True)
     parser.add_argument("--frames-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--baseline-dir", type=Path, default=None, help="Optional baseline checkpoint dir for paired CI deltas")
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     entries = json.loads(args.holdout_manifest.read_text(encoding="utf-8"))
-    frames = [_load_rgb(args.frames_dir / e["file"]) for e in entries if (args.frames_dir / e["file"]).exists()]
-    print(f"Evaluating on {len(frames)} held-out clean RGB frames...")
+    items: List[Tuple[np.ndarray, str]] = [
+        (_load_rgb(args.frames_dir / e["file"]), str(e.get("bucket", "default")))
+        for e in entries
+        if (args.frames_dir / e["file"]).exists()
+    ]
+    print(f"Evaluating on {len(items)} held-out clean RGB frames...", flush=True)
 
     lpips_w = find_lpips_weights()
     lpips_fn = AlexNetLPIPS(*lpips_w).to(device).eval() if lpips_w else None
     dists_w = find_dists_weights()
     dists_fn = DISTS(*dists_w).to(device).eval() if dists_w else None
+    print(f"Perceptual metrics: LPIPS={'ON' if lpips_fn else 'OFF'}, DISTS={'ON' if dists_fn else 'OFF'}", flush=True)
 
     results = []
     for name, interp in [("Bilinear", cv2.INTER_LINEAR), ("Bicubic", cv2.INTER_CUBIC), ("Lanczos4", cv2.INTER_LANCZOS4)]:
-        m = eval_model(None, frames, device, lpips_fn, dists_fn, classical_interp=interp)
+        m, _ = eval_model(None, items, device, lpips_fn, dists_fn, classical_interp=interp)
         m["id"] = name
         m["params"] = 0
         m["macs_per_px"] = 0
         results.append(m)
 
+    new_per_img: Dict[str, Dict[str, np.ndarray]] = {}
     for ckpt in sorted(args.ckpt_dir.glob("*.npz")):
         model = ArtCNNRGB.from_npz(ckpt).to(device).eval()
-        m = eval_model(model, frames, device, lpips_fn, dists_fn)
+        m, per_img = eval_model(model, items, device, lpips_fn, dists_fn)
         params = sum(p.numel() for p in model.parameters())
-        # MACs per input pixel = sum(c_in * c_out * 9) across all Conv2d layers
         macs = sum(mod.in_channels * mod.out_channels * 9 for mod in model.modules() if isinstance(mod, torch.nn.Conv2d))
         m["id"] = ckpt.stem
         m["arch"] = model.config.arch_name()
         m["params"] = int(params)
         m["macs_per_px"] = int(macs)
         results.append(m)
-        print(f"  {ckpt.stem}: params={params:,} macs/px={macs:,} PSNR={m['mean_psnr']:.3f} SSIM={m['mean_ssim']:.5f}")
+        new_per_img[ckpt.stem] = per_img
+        lp_s = f" LPIPS={m['mean_lpips']:.5f}" if "mean_lpips" in m else ""
+        ds_s = f" DISTS={m['mean_dists']:.5f}" if "mean_dists" in m else ""
+        print(f"  {ckpt.stem}: params={params:,} macs/px={macs:,} PSNR={m['mean_psnr']:.3f} SSIM={m['mean_ssim']:.5f}{lp_s}{ds_s}", flush=True)
 
-    # Mark Pareto optimality on (macs_per_px, mean_psnr) among neural models
     neural = [r for r in results if r["macs_per_px"] > 0]
     for r in neural:
         dominated = any(
@@ -125,9 +204,35 @@ def main() -> None:
         )
         r["pareto_optimal"] = not dominated
 
+    payload: Dict[str, Any] = {"frames": len(items), "models": results}
+
+    if args.baseline_dir is not None and args.baseline_dir.is_dir():
+        print(f"\nEvaluating baseline checkpoints in {args.baseline_dir} for paired comparisons...", flush=True)
+        baselines: Dict[str, Any] = {}
+        paired: Dict[str, Any] = {}
+        for bckpt in sorted(args.baseline_dir.glob("*.npz")):
+            model = ArtCNNRGB.from_npz(bckpt).to(device).eval()
+            bm, b_per_img = eval_model(model, items, device, lpips_fn, dists_fn)
+            baselines[bckpt.stem] = bm
+            if bckpt.stem in new_per_img:
+                n_per_img = new_per_img[bckpt.stem]
+                paired[bckpt.stem] = {
+                    metric: _paired_bootstrap_ci(n_per_img[metric] - b_per_img[metric])
+                    for metric in n_per_img
+                    if metric in b_per_img
+                }
+                dp = paired[bckpt.stem]["psnr"]
+                print(
+                    f"  delta {bckpt.stem}: PSNR {dp['mean_delta']:+.3f} dB "
+                    f"(95% CI [{dp['ci95_lo']:+.3f}, {dp['ci95_hi']:+.3f}], p={dp['p_value']:.4f})",
+                    flush=True,
+                )
+        payload["baseline_models"] = baselines
+        payload["paired_vs_baseline"] = paired
+
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps({"frames": len(frames), "models": results}, indent=2) + "\n", encoding="utf-8")
-    print(f"Wrote {args.output}")
+    args.output.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote {args.output}", flush=True)
 
 
 if __name__ == "__main__":
