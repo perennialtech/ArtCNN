@@ -105,7 +105,8 @@ test("WGSL shader builders emit valid f32/f16 shaders for scale 2/4 and bilinear
   for (const useF16 of [false, true]) {
     const sIn = buildConvIn3Shader({ cOutV4: 4, useF16 });
     const sDense = buildConvDenseShader({ cInV4: 4, cOutV4: 4, activation: "leaky_relu", leakySlope: 0.1, residualAdd: true, useF16 });
-    assert.match(sIn, /var srcTex: texture_2d<f32>/);
+    assert.match(sIn, /var<storage, read> srcBuf: array<u32>/);
+    assert.match(sIn, /unpack4x8unorm/);
     assert.match(sDense, /var<storage, read> resBuf:/);
     assert.match(sDense, /acc \+= resBuf\[p \* planeStride \+ outPix\];/);
     if (useF16) {
@@ -118,12 +119,13 @@ test("WGSL shader builders emit valid f32/f16 shaders for scale 2/4 and bilinear
         const sFinal = buildFinalD2SRgbOutShader({ cInV4: 4, scale, inputSkip: true, skipMode, useF16 });
         if (scale === 2) {
           assert.match(sFinal, /var acc2 = params\[2\];/);
-          assert.match(sFinal, /let ox = i32\(gid\.x \* 2u\);/);
+          assert.match(sFinal, /let ox = \(u\.dstX \+ gid\.x\) \* 2u;/);
         } else {
           assert.match(sFinal, /var acc11 = params\[11\];/);
-          assert.match(sFinal, /let ox = i32\(gid\.x \* 4u\);/);
+          assert.match(sFinal, /let ox = \(u\.dstX \+ gid\.x\) \* 4u;/);
         }
         assert.match(sFinal, /var<workgroup> srcTile:/);
+        assert.match(sFinal, /pack4x8unorm/);
         if (useF16) {
           assert.match(sFinal, /vec3<f32>\(f32\(rVal\)/);
         }

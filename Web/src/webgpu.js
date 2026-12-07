@@ -4,7 +4,8 @@
 /**
  * Overlap-tiled WebGPU ArtCNN clean-still RGB upscaler (2x and native/chained 4x).
  * Supports both core f32 and `shader-f16` half-precision pipelines,
- * bilinear and Catmull-Rom skip paths, and pipelined on-GPU tile stitching.
+ * bilinear and Catmull-Rom skip paths, single-upload zero-crop linear buffers,
+ * per-layer shrinking active halos, and single-submit batched on-GPU tile stitching.
  */
 
 import {
@@ -88,18 +89,54 @@ function cropRgba(rgba, width, sx, sy, sw, sh) {
   return out;
 }
 
-function destroyTileEntry(entry) {
-  entry.srcTex.destroy();
-  entry.outTex.destroy();
-  entry.readbackBuf?.destroy();
-  entry.skipBuf.destroy();
-  entry.bufA.destroy();
-  entry.bufB.destroy();
-  entry.bufC.destroy();
+function createComputeBindGroupLayouts(device) {
+  const makeLayout = (entries) =>
+    device.createBindGroupLayout({
+      entries: entries.map(([binding, type, hasDynamicOffset = false]) => ({
+        binding,
+        visibility: GPUShaderStage.COMPUTE,
+        buffer: { type, hasDynamicOffset },
+      })),
+    });
+
+  return {
+    // binding 0: uniform TileParams (dynamic), 1: ro storage, 2: ro storage, 3: rw storage
+    conv4: makeLayout([
+      [0, "uniform", true],
+      [1, "read-only-storage"],
+      [2, "read-only-storage"],
+      [3, "storage"],
+    ]),
+    // binding 0: uniform TileParams (dynamic), 1: ro, 2: ro, 3: rw, 4: ro (residual)
+    conv5: makeLayout([
+      [0, "uniform", true],
+      [1, "read-only-storage"],
+      [2, "read-only-storage"],
+      [3, "storage"],
+      [4, "read-only-storage"],
+    ]),
+    // binding 0: uniform TileParams (dynamic), 1: ro mixBuf, 2: ro params, 3: ro srcBuf, 4: rw outBuf
+    d2s5: makeLayout([
+      [0, "uniform", true],
+      [1, "read-only-storage"],
+      [2, "read-only-storage"],
+      [3, "read-only-storage"],
+      [4, "storage"],
+    ]),
+    // binding 0..4 + 5: ro skipBuf (when model has no mix_global layer)
+    d2s6: makeLayout([
+      [0, "uniform", true],
+      [1, "read-only-storage"],
+      [2, "read-only-storage"],
+      [3, "read-only-storage"],
+      [4, "storage"],
+      [5, "read-only-storage"],
+    ]),
+  };
 }
 
 export class WebGPUUpscaler {
-  constructor(device, model, pipelines, weightBuffers, useF16) {
+  constructor(device, model, pipelines, weightBuffers, layouts, hasMixGlobal, useF16) {
     this.backend = "webgpu";
     this.precision = useF16 ? "f16" : "f32";
     this.device = device;
@@ -107,17 +144,17 @@ export class WebGPUUpscaler {
     this._useF16 = useF16;
     this._modelScale = model.manifest.scale || 2;
     this._skipMode = model.manifest.skip_mode || "bilinear";
+    this._hasMixGlobal = hasMixGlobal;
     this._pipelines = pipelines;
     this._weightBuffers = weightBuffers;
+    this._layouts = layouts;
+    this._uniformAlign = Math.max(256, device.limits.minUniformBufferOffsetAlignment || 256);
+    this._uniformStrideU32 = this._uniformAlign >>> 2;
     this._sampler = device.createSampler({
       magFilter: "linear",
       minFilter: "linear",
       addressModeU: "clamp-to-edge",
       addressModeV: "clamp-to-edge",
-    });
-    this._dimsBuffer = device.createBuffer({
-      size: 16,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this._presentUniform = device.createBuffer({
       size: 16,
@@ -126,8 +163,27 @@ export class WebGPUUpscaler {
     this._presentModule = device.createShaderModule({ code: buildPresentShader() });
     this._presentPipelines = new Map();
     this._canvasContexts = new WeakMap();
-    this._tileCache = new Map();
-    this._stitchCache = null;
+
+    // Cached GPU buffers (grown lazily, released on destroy)
+    this._scratch = null; // { featBytes, skipBuf, bufA, bufB, bufC, midBindGroups }
+    this._uniformBuf = null;
+    this._uniformCapacitySlots = 0;
+    this._uniformStaging = null;
+    this._srcBuf = null;
+    this._srcBufBytes = 0;
+    this._midOutBuf = null;
+    this._midOutBufBytes = 0;
+    this._outBuf = null;
+    this._outBufBytes = 0;
+    this._readbackBuf = null;
+    this._readbackBufBytes = 0;
+
+    // BindGroup caches for dynamic endpoints (entry binds srcBuf; d2s binds srcBuf + outBuf)
+    this._entryBindGroup = null;
+    this._entryBindKey = null;
+    this._d2sBindGroup = null;
+    this._d2sBindKey = null;
+
     this._presentSrcTex = null;
     this._presentUpTex = null;
     this._presentW = 0;
@@ -172,6 +228,14 @@ export class WebGPUUpscaler {
     const skipMode = manifest.skip_mode || "bilinear";
     const rawBytes = new Uint8Array(weights.buffer, weights.byteOffset, weights.byteLength);
     const hasMixGlobal = manifest.layers.some((layer) => layer.role === "mix_global");
+    const layouts = createComputeBindGroupLayouts(device);
+    const pLayouts = {
+      conv4: device.createPipelineLayout({ bindGroupLayouts: [layouts.conv4] }),
+      conv5: device.createPipelineLayout({ bindGroupLayouts: [layouts.conv5] }),
+      d2s5: device.createPipelineLayout({ bindGroupLayouts: [layouts.d2s5] }),
+      d2s6: device.createPipelineLayout({ bindGroupLayouts: [layouts.d2s6] }),
+    };
+
     const weightBuffers = [];
     const pipelineCache = new Map();
     const pipelinePromises = [];
@@ -192,7 +256,9 @@ export class WebGPUUpscaler {
       const fuseMixSkip = layer.role === "mix_global";
       let cacheKey;
       let buildCode;
+      let pipelineLayout;
       if (layer.role === "entry") {
+        pipelineLayout = pLayouts.conv4;
         cacheKey = `in3:${layer.c_out}:${layer.activation}:${hasPrelu}:${manifest.leaky_slope}:${wantF16}`;
         buildCode = () =>
           buildConvIn3Shader({
@@ -203,6 +269,7 @@ export class WebGPUUpscaler {
             useF16: wantF16,
           });
       } else if (layer.role === "features_d2s") {
+        pipelineLayout = hasMixGlobal ? pLayouts.d2s5 : pLayouts.d2s6;
         cacheKey = `d2s:${layer.c_in}:${modelScale}:${manifest.input_skip}:${skipMode}:${!hasMixGlobal}:${wantF16}`;
         buildCode = () =>
           buildFinalD2SRgbOutShader({
@@ -215,6 +282,7 @@ export class WebGPUUpscaler {
           });
       } else {
         const resAdd = Boolean(layer.residual_add) || fuseMixSkip;
+        pipelineLayout = resAdd ? pLayouts.conv5 : pLayouts.conv4;
         cacheKey = `dense:${layer.c_in}:${layer.c_out}:${layer.activation}:${hasPrelu}:${manifest.leaky_slope}:${resAdd}:${wantF16}`;
         buildCode = () =>
           buildConvDenseShader({
@@ -232,7 +300,7 @@ export class WebGPUUpscaler {
       if (!pPromise) {
         const module = device.createShaderModule({ code: buildCode() });
         pPromise = device.createComputePipelineAsync({
-          layout: "auto",
+          layout: pipelineLayout,
           compute: { module, entryPoint: "main" },
         });
         pipelineCache.set(cacheKey, pPromise);
@@ -241,317 +309,385 @@ export class WebGPUUpscaler {
     }
 
     const layerPipelines = await Promise.all(pipelinePromises);
-    return new WebGPUUpscaler(device, model, { layers: layerPipelines }, weightBuffers, wantF16);
+    return new WebGPUUpscaler(device, model, { layers: layerPipelines }, weightBuffers, layouts, hasMixGlobal, wantF16);
   }
 
-  _getTileResources(width, height) {
-    const key = `${width}x${height}`;
-    const existing = this._tileCache.get(key);
-    if (existing) {
-      return existing;
+  _ensureUniformBuffer(neededSlots) {
+    if (this._uniformBuf && this._uniformCapacitySlots >= neededSlots) {
+      return;
     }
+    this._uniformBuf?.destroy();
+    const cap = Math.max(neededSlots, 64);
+    this._uniformBuf = this.device.createBuffer({
+      size: cap * this._uniformAlign,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this._uniformCapacitySlots = cap;
+    this._uniformStaging = new Uint32Array(cap * this._uniformStrideU32);
+    // Rebuild bind groups since uniform buffer changed
+    this._invalidateBindGroups();
+  }
 
-    const device = this.device;
-    const modelScale = this._modelScale;
+  _invalidateBindGroups() {
+    this._entryBindGroup = null;
+    this._entryBindKey = null;
+    this._d2sBindGroup = null;
+    this._d2sBindKey = null;
+    if (this._scratch) {
+      this._scratch.midBindGroups = null;
+    }
+  }
+
+  _ensureScratch(maxTilePixels) {
     const filtersV4 = this.model.manifest.filters / 4;
     const vec4Bytes = this._useF16 ? 8 : 16;
-    const featBytes = width * height * filtersV4 * vec4Bytes;
+    const featBytes = maxTilePixels * filtersV4 * vec4Bytes;
 
-    const srcTex = device.createTexture({
-      size: [width, height, 1],
-      format: "rgba8unorm",
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
-    });
-    const outTex = device.createTexture({
-      size: [width * modelScale, height * modelScale, 1],
-      format: "rgba8unorm",
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
-    });
+    if (!this._scratch || this._scratch.featBytes < featBytes) {
+      if (this._scratch) {
+        this._scratch.skipBuf.destroy();
+        this._scratch.bufA.destroy();
+        this._scratch.bufB.destroy();
+        this._scratch.bufC.destroy();
+      }
+      const device = this.device;
+      this._scratch = {
+        featBytes,
+        skipBuf: device.createBuffer({ size: featBytes, usage: GPUBufferUsage.STORAGE }),
+        bufA: device.createBuffer({ size: featBytes, usage: GPUBufferUsage.STORAGE }),
+        bufB: device.createBuffer({ size: featBytes, usage: GPUBufferUsage.STORAGE }),
+        bufC: device.createBuffer({ size: featBytes, usage: GPUBufferUsage.STORAGE }),
+        midBindGroups: null,
+        finalInBuf: null,
+      };
+      this._entryBindGroup = null;
+      this._entryBindKey = null;
+      this._d2sBindGroup = null;
+      this._d2sBindKey = null;
+    }
 
-    const skipBuf = device.createBuffer({ size: featBytes, usage: GPUBufferUsage.STORAGE });
-    const bufA = device.createBuffer({ size: featBytes, usage: GPUBufferUsage.STORAGE });
-    const bufB = device.createBuffer({ size: featBytes, usage: GPUBufferUsage.STORAGE });
-    const bufC = device.createBuffer({ size: featBytes, usage: GPUBufferUsage.STORAGE });
+    if (!this._scratch.midBindGroups) {
+      const device = this.device;
+      const { skipBuf, bufA, bufB, bufC } = this._scratch;
+      const layers = this.model.manifest.layers;
+      const midBindGroups = new Array(layers.length).fill(null);
+      const uniformEntry = { binding: 0, resource: { buffer: this._uniformBuf, offset: 0, size: 48 } };
+      let curBuf = skipBuf;
+      let resAnchor = skipBuf;
 
-    const layerBindGroups = [];
-    const layers = this.model.manifest.layers;
-    let curBuf = skipBuf;
-    let resAnchor = skipBuf;
-
-    for (let i = 0; i < layers.length; i++) {
-      const layer = layers[i];
-      const pipeline = this._pipelines.layers[i];
-      if (layer.role === "entry") {
-        layerBindGroups.push(
-          device.createBindGroup({
-            layout: pipeline.getBindGroupLayout(0),
+      for (let i = 0; i < layers.length; i++) {
+        const layer = layers[i];
+        if (layer.role === "entry") {
+          curBuf = skipBuf;
+        } else if (layer.role === "res_conv1") {
+          resAnchor = curBuf;
+          midBindGroups[i] = device.createBindGroup({
+            layout: this._layouts.conv4,
             entries: [
-              { binding: 0, resource: { buffer: this._dimsBuffer } },
-              { binding: 1, resource: srcTex.createView() },
-              { binding: 2, resource: { buffer: this._weightBuffers[i] } },
-              { binding: 3, resource: { buffer: skipBuf } },
-            ],
-          }),
-        );
-        curBuf = skipBuf;
-      } else if (layer.role === "res_conv1") {
-        resAnchor = curBuf;
-        layerBindGroups.push(
-          device.createBindGroup({
-            layout: pipeline.getBindGroupLayout(0),
-            entries: [
-              { binding: 0, resource: { buffer: this._dimsBuffer } },
+              uniformEntry,
               { binding: 1, resource: { buffer: curBuf } },
               { binding: 2, resource: { buffer: this._weightBuffers[i] } },
               { binding: 3, resource: { buffer: bufC } },
             ],
-          }),
-        );
-        curBuf = bufC;
-      } else if (layer.role === "res_conv2") {
-        const nextBuf = resAnchor === bufA ? bufB : bufA;
-        layerBindGroups.push(
-          device.createBindGroup({
-            layout: pipeline.getBindGroupLayout(0),
+          });
+          curBuf = bufC;
+        } else if (layer.role === "res_conv2") {
+          const nextBuf = resAnchor === bufA ? bufB : bufA;
+          midBindGroups[i] = device.createBindGroup({
+            layout: this._layouts.conv5,
             entries: [
-              { binding: 0, resource: { buffer: this._dimsBuffer } },
+              uniformEntry,
               { binding: 1, resource: { buffer: curBuf } },
               { binding: 2, resource: { buffer: this._weightBuffers[i] } },
               { binding: 3, resource: { buffer: nextBuf } },
               { binding: 4, resource: { buffer: resAnchor } },
             ],
-          }),
-        );
-        curBuf = nextBuf;
-      } else if (layer.role === "mix_global") {
-        const dstBuf = curBuf === bufA ? bufB : bufA;
-        layerBindGroups.push(
-          device.createBindGroup({
-            layout: pipeline.getBindGroupLayout(0),
+          });
+          curBuf = nextBuf;
+        } else if (layer.role === "mix_global") {
+          const dstBuf = curBuf === bufA ? bufB : bufA;
+          midBindGroups[i] = device.createBindGroup({
+            layout: this._layouts.conv5,
             entries: [
-              { binding: 0, resource: { buffer: this._dimsBuffer } },
+              uniformEntry,
               { binding: 1, resource: { buffer: curBuf } },
               { binding: 2, resource: { buffer: this._weightBuffers[i] } },
               { binding: 3, resource: { buffer: dstBuf } },
               { binding: 4, resource: { buffer: skipBuf } },
             ],
-          }),
-        );
-        curBuf = dstBuf;
-      } else if (layer.role === "features_d2s") {
-        const hasMixGlobal = layers.some((l) => l.role === "mix_global");
-        const entries = [
-          { binding: 0, resource: { buffer: this._dimsBuffer } },
-          { binding: 1, resource: { buffer: curBuf } },
-          { binding: 3, resource: { buffer: this._weightBuffers[i] } },
-          { binding: 4, resource: srcTex.createView() },
-          { binding: 6, resource: outTex.createView() },
-        ];
-        if (!hasMixGlobal) {
-          entries.push({ binding: 2, resource: { buffer: skipBuf } });
-        }
-        layerBindGroups.push(
-          device.createBindGroup({
-            layout: pipeline.getBindGroupLayout(0),
-            entries,
-          }),
-        );
-      } else {
-        const dstBuf = curBuf === bufA ? bufB : bufA;
-        layerBindGroups.push(
-          device.createBindGroup({
-            layout: pipeline.getBindGroupLayout(0),
+          });
+          curBuf = dstBuf;
+        } else if (layer.role === "features_d2s") {
+          this._scratch.finalInBuf = curBuf;
+        } else {
+          const dstBuf = curBuf === bufA ? bufB : bufA;
+          midBindGroups[i] = device.createBindGroup({
+            layout: this._layouts.conv4,
             entries: [
-              { binding: 0, resource: { buffer: this._dimsBuffer } },
+              uniformEntry,
               { binding: 1, resource: { buffer: curBuf } },
               { binding: 2, resource: { buffer: this._weightBuffers[i] } },
               { binding: 3, resource: { buffer: dstBuf } },
             ],
-          }),
-        );
-        curBuf = dstBuf;
+          });
+          curBuf = dstBuf;
+        }
+      }
+      this._scratch.midBindGroups = midBindGroups;
+    }
+
+    return this._scratch;
+  }
+
+  _getEntryBindGroup(srcBuf) {
+    if (this._entryBindGroup && this._entryBindKey === srcBuf) {
+      return this._entryBindGroup;
+    }
+    this._entryBindGroup = this.device.createBindGroup({
+      layout: this._layouts.conv4,
+      entries: [
+        { binding: 0, resource: { buffer: this._uniformBuf, offset: 0, size: 48 } },
+        { binding: 1, resource: { buffer: srcBuf } },
+        { binding: 2, resource: { buffer: this._weightBuffers[0] } },
+        { binding: 3, resource: { buffer: this._scratch.skipBuf } },
+      ],
+    });
+    this._entryBindKey = srcBuf;
+    return this._entryBindGroup;
+  }
+
+  _getD2SBindGroup(srcBuf, outBuf) {
+    if (this._d2sBindGroup && this._d2sBindKey?.src === srcBuf && this._d2sBindKey?.out === outBuf) {
+      return this._d2sBindGroup;
+    }
+    const lastIdx = this.model.manifest.layers.length - 1;
+    const entries = [
+      { binding: 0, resource: { buffer: this._uniformBuf, offset: 0, size: 48 } },
+      { binding: 1, resource: { buffer: this._scratch.finalInBuf } },
+      { binding: 2, resource: { buffer: this._weightBuffers[lastIdx] } },
+      { binding: 3, resource: { buffer: srcBuf } },
+      { binding: 4, resource: { buffer: outBuf } },
+    ];
+    if (!this._hasMixGlobal) {
+      entries.push({ binding: 5, resource: { buffer: this._scratch.skipBuf } });
+    }
+    this._d2sBindGroup = this.device.createBindGroup({
+      layout: this._hasMixGlobal ? this._layouts.d2s5 : this._layouts.d2s6,
+      entries,
+    });
+    this._d2sBindKey = { src: srcBuf, out: outBuf };
+    return this._d2sBindGroup;
+  }
+
+  _ensureStorageBuf(slotName, bytesName, bytes, extraUsage = 0) {
+    if (this[slotName] && this[bytesName] >= bytes) {
+      return this[slotName];
+    }
+    this[slotName]?.destroy();
+    const buf = this.device.createBuffer({
+      size: bytes,
+      usage: GPUBufferUsage.STORAGE | extraUsage,
+    });
+    this[slotName] = buf;
+    this[bytesName] = bytes;
+    return buf;
+  }
+
+  _ensureReadbackBuf(bytes) {
+    if (this._readbackBuf && this._readbackBufBytes >= bytes) {
+      return this._readbackBuf;
+    }
+    this._readbackBuf?.destroy();
+    this._readbackBuf = this.device.createBuffer({
+      size: bytes,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    this._readbackBufBytes = bytes;
+    return this._readbackBuf;
+  }
+
+  /**
+   * Plan uniform slots and encode all tiles of a single model pass (width x height -> outBuf)
+   * into `encoder` starting at `slotBase`. Returns the next free uniform slot index.
+   */
+  _planPassUniforms(tiles, width, outW, slotBase, uniformData) {
+    const numLayers = this.model.manifest.layers.length;
+    const stride = this._uniformStrideU32;
+    let slot = slotBase;
+    for (let ti = 0; ti < tiles.length; ti++) {
+      const t = tiles[ti];
+      for (let l = 0; l < numLayers; l++) {
+        const rem = numLayers - 1 - l;
+        const actX = Math.max(0, t.validX - rem);
+        const actY = Math.max(0, t.validY - rem);
+        const actEndX = Math.min(t.srcW, t.validX + t.validW + rem);
+        const actEndY = Math.min(t.srcH, t.validY + t.validH + rem);
+        const actW = actEndX - actX;
+        const actH = actEndY - actY;
+
+        const base = slot * stride;
+        uniformData[base] = t.srcW;
+        uniformData[base + 1] = t.srcH;
+        uniformData[base + 2] = actX;
+        uniformData[base + 3] = actY;
+        uniformData[base + 4] = actW;
+        uniformData[base + 5] = actH;
+        uniformData[base + 6] = t.srcX;
+        uniformData[base + 7] = t.srcY;
+        uniformData[base + 8] = width;
+        uniformData[base + 9] = t.dstX;
+        uniformData[base + 10] = t.dstY;
+        uniformData[base + 11] = outW;
+        slot++;
       }
     }
-
-    const entry = {
-      width,
-      height,
-      srcTex,
-      outTex,
-      readbackBuf: null,
-      bytesPerRow: Math.ceil((width * modelScale * 4) / 256) * 256,
-      skipBuf,
-      bufA,
-      bufB,
-      bufC,
-      layerBindGroups,
-    };
-
-    // Keep cache bounded (at most 4 unique tile shapes per grid).
-    if (this._tileCache.size >= 8) {
-      const oldestKey = this._tileCache.keys().next().value;
-      destroyTileEntry(this._tileCache.get(oldestKey));
-      this._tileCache.delete(oldestKey);
-    }
-    this._tileCache.set(key, entry);
-    return entry;
+    return slot;
   }
 
-  _encodeTileCompute(encoder, tileRes, width, height) {
-    const pass = encoder.beginComputePass();
-    const gx = Math.ceil(width / WG_X);
-    const gy = Math.ceil(height / WG_Y);
+  _encodePassCompute(pass, tiles, srcBuf, outBuf, slotBase) {
     const layers = this._pipelines.layers;
-    const bindGroups = tileRes.layerBindGroups;
-    for (let i = 0; i < layers.length; i++) {
-      pass.setPipeline(layers[i]);
-      pass.setBindGroup(0, bindGroups[i]);
-      pass.dispatchWorkgroups(gx, gy);
+    const numLayers = layers.length;
+    const align = this._uniformAlign;
+    const entryBg = this._getEntryBindGroup(srcBuf);
+    const midBgs = this._scratch.midBindGroups;
+    const d2sBg = this._getD2SBindGroup(srcBuf, outBuf);
+    const dynOffset = [0];
+
+    let slot = slotBase;
+    for (let ti = 0; ti < tiles.length; ti++) {
+      const t = tiles[ti];
+      for (let l = 0; l < numLayers; l++) {
+        const rem = numLayers - 1 - l;
+        const actX = Math.max(0, t.validX - rem);
+        const actY = Math.max(0, t.validY - rem);
+        const actW = Math.min(t.srcW, t.validX + t.validW + rem) - actX;
+        const actH = Math.min(t.srcH, t.validY + t.validH + rem) - actY;
+        const gx = Math.ceil(actW / WG_X);
+        const gy = Math.ceil(actH / WG_Y);
+        dynOffset[0] = slot * align;
+
+        const bg = l === 0 ? entryBg : l === numLayers - 1 ? d2sBg : midBgs[l];
+        pass.setPipeline(layers[l]);
+        pass.setBindGroup(0, bg, dynOffset);
+        pass.dispatchWorkgroups(gx, gy);
+        slot++;
+      }
     }
-    pass.end();
+    return slot;
   }
 
-  async _runTileReadback(tileRgba, width, height) {
+  async _runSingleTileReadback(tileRgba, width, height) {
     const modelScale = this._modelScale;
     const outW = width * modelScale;
     const outH = height * modelScale;
-    const tileRes = this._getTileResources(width, height);
+    const srcBytes = width * height * 4;
+    const outBytes = outW * outH * 4;
+    const numLayers = this.model.manifest.layers.length;
 
-    if (!tileRes.readbackBuf) {
-      tileRes.readbackBuf = this.device.createBuffer({
-        size: tileRes.bytesPerRow * outH,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-      });
-    }
+    const tile = {
+      srcX: 0,
+      srcY: 0,
+      srcW: width,
+      srcH: height,
+      validX: 0,
+      validY: 0,
+      validW: width,
+      validH: height,
+      dstX: 0,
+      dstY: 0,
+    };
 
-    this.device.queue.writeBuffer(this._dimsBuffer, 0, new Uint32Array([width, height, 0, 0]));
-    this.device.queue.writeTexture(
-      { texture: tileRes.srcTex },
-      tileRgba,
-      { bytesPerRow: width * 4, rowsPerImage: height },
-      [width, height, 1],
+    this._ensureUniformBuffer(numLayers);
+    this._ensureScratch(width * height);
+    const srcBuf = this._ensureStorageBuf("_srcBuf", "_srcBufBytes", srcBytes, GPUBufferUsage.COPY_DST);
+    const outBuf = this._ensureStorageBuf("_outBuf", "_outBufBytes", outBytes, GPUBufferUsage.COPY_SRC);
+    const readbackBuf = this._ensureReadbackBuf(outBytes);
+
+    this._planPassUniforms([tile], width, outW, 0, this._uniformStaging);
+    this.device.queue.writeBuffer(
+      this._uniformBuf,
+      0,
+      this._uniformStaging.buffer,
+      0,
+      numLayers * this._uniformAlign,
     );
+    this.device.queue.writeBuffer(srcBuf, 0, tileRgba.buffer, tileRgba.byteOffset, srcBytes);
 
     const encoder = this.device.createCommandEncoder();
-    this._encodeTileCompute(encoder, tileRes, width, height);
-    encoder.copyTextureToBuffer(
-      { texture: tileRes.outTex },
-      { buffer: tileRes.readbackBuf, bytesPerRow: tileRes.bytesPerRow, rowsPerImage: outH },
-      [outW, outH, 1],
-    );
+    const pass = encoder.beginComputePass();
+    this._encodePassCompute(pass, [tile], srcBuf, outBuf, 0);
+    pass.end();
+    encoder.copyBufferToBuffer(outBuf, 0, readbackBuf, 0, outBytes);
     this.device.queue.submit([encoder.finish()]);
 
-    await tileRes.readbackBuf.mapAsync(GPUMapMode.READ);
-    const mapped = new Uint8Array(tileRes.readbackBuf.getMappedRange());
-    const out = new Uint8ClampedArray(outW * outH * 4);
-    if (tileRes.bytesPerRow === outW * 4) {
-      out.set(mapped.subarray(0, outW * outH * 4));
-    } else {
-      for (let y = 0; y < outH; y++) {
-        const srcOff = y * tileRes.bytesPerRow;
-        out.set(mapped.subarray(srcOff, srcOff + outW * 4), y * outW * 4);
-      }
-    }
-    tileRes.readbackBuf.unmap();
+    await readbackBuf.mapAsync(GPUMapMode.READ, 0, outBytes);
+    const out = new Uint8ClampedArray(readbackBuf.getMappedRange(0, outBytes).slice(0));
+    readbackBuf.unmap();
     return out;
   }
 
-  async _upscaleTiled(rgba, width, height, options = {}, progressOffset = 0, progressSpan = 1) {
+  async _upscaleSinglePass(srcBytes, width, height, options = {}, progressOffset = 0, progressSpan = 1) {
+    if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const modelScale = this._modelScale;
     const tileSize = options.tileSize ?? 256;
-    const defaultOverlap = Math.max(16, (this.model.manifest.receptive_radius || 8) + 2);
+    const defaultOverlap = Math.max(2, this.model.manifest.receptive_radius || 8);
     const overlap = options.overlap ?? defaultOverlap;
     const tiles = planTiles(width, height, tileSize, overlap);
 
-    if (tiles.length === 1) {
-      const out = await this._runTileReadback(rgba, width, height);
-      options.onProgress?.(progressOffset + progressSpan);
-      return out;
-    }
-
     const outW = width * modelScale;
     const outH = height * modelScale;
-    const maxDim = this.device.limits.maxTextureDimension2D;
+    const inByteLen = width * height * 4;
+    const outByteLen = outW * outH * 4;
+    const maxStorage = this.device.limits.maxStorageBufferBindingSize;
 
-    // Fast pipelined path: stitch all tiles on GPU into a cached output texture and do ONE readback.
-    if (outW <= maxDim && outH <= maxDim) {
-      if (!this._stitchCache || this._stitchCache.width !== outW || this._stitchCache.height !== outH) {
-        this._stitchCache?.outTex.destroy();
-        this._stitchCache?.readbackBuf.destroy();
-        const bytesPerRow = Math.ceil((outW * 4) / 256) * 256;
-        this._stitchCache = {
-          width: outW,
-          height: outH,
-          bytesPerRow,
-          outTex: this.device.createTexture({
-            size: [outW, outH, 1],
-            format: "rgba8unorm",
-            usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
-          }),
-          readbackBuf: this.device.createBuffer({
-            size: bytesPerRow * outH,
-            usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-          }),
-        };
-      }
-      const { outTex: fullOutTex, readbackBuf: fullReadbackBuf, bytesPerRow: fullBytesPerRow } = this._stitchCache;
-
+    // Fast batched single-upload, single-submit, zero-crop on-GPU linear stitched path.
+    if (inByteLen <= maxStorage && outByteLen <= maxStorage) {
+      let maxTilePixels = 0;
       for (let i = 0; i < tiles.length; i++) {
-        if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-        const t = tiles[i];
-        const crop = cropRgba(rgba, width, t.srcX, t.srcY, t.srcW, t.srcH);
-        const tileRes = this._getTileResources(t.srcW, t.srcH);
-
-        this.device.queue.writeBuffer(this._dimsBuffer, 0, new Uint32Array([t.srcW, t.srcH, 0, 0]));
-        this.device.queue.writeTexture(
-          { texture: tileRes.srcTex },
-          crop,
-          { bytesPerRow: t.srcW * 4, rowsPerImage: t.srcH },
-          [t.srcW, t.srcH, 1],
-        );
-
-        const encoder = this.device.createCommandEncoder();
-        this._encodeTileCompute(encoder, tileRes, t.srcW, t.srcH);
-        encoder.copyTextureToTexture(
-          { texture: tileRes.outTex, origin: [t.validX * modelScale, t.validY * modelScale, 0] },
-          { texture: fullOutTex, origin: [t.dstX * modelScale, t.dstY * modelScale, 0] },
-          [t.validW * modelScale, t.validH * modelScale, 1],
-        );
-        this.device.queue.submit([encoder.finish()]);
-        options.onProgress?.(progressOffset + ((i + 1) / (tiles.length + 1)) * progressSpan);
+        const px = tiles[i].srcW * tiles[i].srcH;
+        if (px > maxTilePixels) maxTilePixels = px;
       }
+      const numLayers = this.model.manifest.layers.length;
+      const totalSlots = tiles.length * numLayers;
 
-      const finalEncoder = this.device.createCommandEncoder();
-      finalEncoder.copyTextureToBuffer(
-        { texture: fullOutTex },
-        { buffer: fullReadbackBuf, bytesPerRow: fullBytesPerRow, rowsPerImage: outH },
-        [outW, outH, 1],
+      this._ensureUniformBuffer(totalSlots);
+      this._ensureScratch(maxTilePixels);
+      const srcBuf = this._ensureStorageBuf("_srcBuf", "_srcBufBytes", inByteLen, GPUBufferUsage.COPY_DST);
+      const outBuf = this._ensureStorageBuf("_outBuf", "_outBufBytes", outByteLen, GPUBufferUsage.COPY_SRC);
+      const readbackBuf = this._ensureReadbackBuf(outByteLen);
+
+      this._planPassUniforms(tiles, width, outW, 0, this._uniformStaging);
+      this.device.queue.writeBuffer(
+        this._uniformBuf,
+        0,
+        this._uniformStaging.buffer,
+        0,
+        totalSlots * this._uniformAlign,
       );
-      this.device.queue.submit([finalEncoder.finish()]);
+      this.device.queue.writeBuffer(srcBuf, 0, srcBytes.buffer, srcBytes.byteOffset, inByteLen);
 
-      await fullReadbackBuf.mapAsync(GPUMapMode.READ);
-      const mapped = new Uint8Array(fullReadbackBuf.getMappedRange());
-      const out = new Uint8ClampedArray(outW * outH * 4);
-      if (fullBytesPerRow === outW * 4) {
-        out.set(mapped.subarray(0, outW * outH * 4));
-      } else {
-        for (let y = 0; y < outH; y++) {
-          const srcOff = y * fullBytesPerRow;
-          out.set(mapped.subarray(srcOff, srcOff + outW * 4), y * outW * 4);
-        }
-      }
-      fullReadbackBuf.unmap();
+      const encoder = this.device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      this._encodePassCompute(pass, tiles, srcBuf, outBuf, 0);
+      pass.end();
+      encoder.copyBufferToBuffer(outBuf, 0, readbackBuf, 0, outByteLen);
+      this.device.queue.submit([encoder.finish()]);
+
+      options.onProgress?.(progressOffset + 0.5 * progressSpan);
+      await readbackBuf.mapAsync(GPUMapMode.READ, 0, outByteLen);
+      const out = new Uint8ClampedArray(readbackBuf.getMappedRange(0, outByteLen).slice(0));
+      readbackBuf.unmap();
       options.onProgress?.(progressOffset + progressSpan);
       return out;
     }
 
-    // Fallback path for ultra-large outputs exceeding maxTextureDimension2D.
-    const out = new Uint8ClampedArray(outW * outH * 4);
+    // Fallback path for ultra-large outputs exceeding maxStorageBufferBindingSize.
+    const out = new Uint8ClampedArray(outByteLen);
     for (let i = 0; i < tiles.length; i++) {
       if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
       const t = tiles[i];
-      const crop = cropRgba(rgba, width, t.srcX, t.srcY, t.srcW, t.srcH);
-      const tileOut = await this._runTileReadback(crop, t.srcW, t.srcH);
+      const crop = cropRgba(srcBytes, width, t.srcX, t.srcY, t.srcW, t.srcH);
+      const tileOut = await this._runSingleTileReadback(crop, t.srcW, t.srcH);
       const tOutW = t.srcW * modelScale;
       const vx = t.validX * modelScale;
       const vy = t.validY * modelScale;
@@ -569,6 +705,70 @@ export class WebGPUUpscaler {
     return out;
   }
 
+  async _upscaleChained4x(srcBytes, width, height, options = {}) {
+    if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const tileSize = options.tileSize ?? 256;
+    const defaultOverlap = Math.max(2, this.model.manifest.receptive_radius || 8);
+    const overlap = options.overlap ?? defaultOverlap;
+    const midW = width * 2;
+    const midH = height * 2;
+    const outW = width * 4;
+    const outH = height * 4;
+    const inBytes = width * height * 4;
+    const midBytes = midW * midH * 4;
+    const outBytes = outW * outH * 4;
+    const maxStorage = this.device.limits.maxStorageBufferBindingSize;
+
+    // Keep intermediate 2x result on GPU in a single submission when buffers fit.
+    if (inBytes <= maxStorage && midBytes <= maxStorage && outBytes <= maxStorage) {
+      const tiles1 = planTiles(width, height, tileSize, overlap);
+      const tiles2 = planTiles(midW, midH, tileSize, overlap);
+      let maxTilePixels = 0;
+      for (const t of tiles1) maxTilePixels = Math.max(maxTilePixels, t.srcW * t.srcH);
+      for (const t of tiles2) maxTilePixels = Math.max(maxTilePixels, t.srcW * t.srcH);
+
+      const numLayers = this.model.manifest.layers.length;
+      const totalSlots = (tiles1.length + tiles2.length) * numLayers;
+
+      this._ensureUniformBuffer(totalSlots);
+      this._ensureScratch(maxTilePixels);
+      const srcBuf = this._ensureStorageBuf("_srcBuf", "_srcBufBytes", inBytes, GPUBufferUsage.COPY_DST);
+      const midBuf = this._ensureStorageBuf("_midOutBuf", "_midOutBufBytes", midBytes);
+      const outBuf = this._ensureStorageBuf("_outBuf", "_outBufBytes", outBytes, GPUBufferUsage.COPY_SRC);
+      const readbackBuf = this._ensureReadbackBuf(outBytes);
+
+      const slotAfter1 = this._planPassUniforms(tiles1, width, midW, 0, this._uniformStaging);
+      this._planPassUniforms(tiles2, midW, outW, slotAfter1, this._uniformStaging);
+
+      this.device.queue.writeBuffer(
+        this._uniformBuf,
+        0,
+        this._uniformStaging.buffer,
+        0,
+        totalSlots * this._uniformAlign,
+      );
+      this.device.queue.writeBuffer(srcBuf, 0, srcBytes.buffer, srcBytes.byteOffset, inBytes);
+
+      const encoder = this.device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      this._encodePassCompute(pass, tiles1, srcBuf, midBuf, 0);
+      this._encodePassCompute(pass, tiles2, midBuf, outBuf, slotAfter1);
+      pass.end();
+      encoder.copyBufferToBuffer(outBuf, 0, readbackBuf, 0, outBytes);
+      this.device.queue.submit([encoder.finish()]);
+
+      options.onProgress?.(0.5);
+      await readbackBuf.mapAsync(GPUMapMode.READ, 0, outBytes);
+      const out = new Uint8ClampedArray(readbackBuf.getMappedRange(0, outBytes).slice(0));
+      readbackBuf.unmap();
+      options.onProgress?.(1);
+      return out;
+    }
+
+    const mid = await this._upscaleSinglePass(srcBytes, width, height, options, 0, 0.25);
+    return this._upscaleSinglePass(mid, midW, midH, options, 0.25, 0.75);
+  }
+
   upscaleRgba(rgba, width, height, options = {}) {
     const run = async () => {
       if (this._destroyed) throw new Error("Upscaler has been destroyed.");
@@ -576,11 +776,10 @@ export class WebGPUUpscaler {
       const scale = options.scale ?? modelScale;
       const srcBytes = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength);
       if (scale === modelScale) {
-        return this._upscaleTiled(srcBytes, width, height, options, 0, 1);
+        return this._upscaleSinglePass(srcBytes, width, height, options, 0, 1);
       }
       if (modelScale === 2 && scale === 4) {
-        const mid = await this._upscaleTiled(srcBytes, width, height, options, 0, 0.25);
-        return this._upscaleTiled(mid, width * 2, height * 2, options, 0.25, 0.75);
+        return this._upscaleChained4x(srcBytes, width, height, options);
       }
       throw new Error(`Unsupported scale: ${scale} for ${modelScale}x model.`);
     };
@@ -723,26 +922,40 @@ export class WebGPUUpscaler {
     this.device.queue.submit([encoder.finish()]);
   }
 
-  _releaseTileResources() {
-    for (const entry of this._tileCache.values()) {
-      destroyTileEntry(entry);
+  _releaseBuffers() {
+    if (this._scratch) {
+      this._scratch.skipBuf.destroy();
+      this._scratch.bufA.destroy();
+      this._scratch.bufB.destroy();
+      this._scratch.bufC.destroy();
+      this._scratch = null;
     }
-    this._tileCache.clear();
-    if (this._stitchCache) {
-      this._stitchCache.outTex.destroy();
-      this._stitchCache.readbackBuf.destroy();
-      this._stitchCache = null;
-    }
+    this._uniformBuf?.destroy();
+    this._uniformBuf = null;
+    this._uniformCapacitySlots = 0;
+    this._uniformStaging = null;
+    this._srcBuf?.destroy();
+    this._srcBuf = null;
+    this._srcBufBytes = 0;
+    this._midOutBuf?.destroy();
+    this._midOutBuf = null;
+    this._midOutBufBytes = 0;
+    this._outBuf?.destroy();
+    this._outBuf = null;
+    this._outBufBytes = 0;
+    this._readbackBuf?.destroy();
+    this._readbackBuf = null;
+    this._readbackBufBytes = 0;
+    this._invalidateBindGroups();
   }
 
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
-    this._releaseTileResources();
+    this._releaseBuffers();
     this._presentSrcTex?.destroy();
     this._presentUpTex?.destroy();
     for (const buf of this._weightBuffers) buf.destroy();
-    this._dimsBuffer.destroy();
     this._presentUniform.destroy();
   }
 }
