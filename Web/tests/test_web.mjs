@@ -124,10 +124,10 @@ test("WGSL shader builders emit valid f32/f16 shaders for scale 2/4 and bilinear
         const sFinal = buildFinalD2SRgbOutShader({ cInV4: 4, scale, inputSkip: true, skipMode, useF16 });
         if (scale === 2) {
           assert.match(sFinal, /var acc2 = params\[2\];/);
-          assert.match(sFinal, /let ox = \(u\.dstX \+ gid\.x\) \* 2u;/);
+          assert.match(sFinal, /array<vec2<u32>>/);
         } else {
           assert.match(sFinal, /var acc11 = params\[11\];/);
-          assert.match(sFinal, /let ox = \(u\.dstX \+ gid\.x\) \* 4u;/);
+          assert.match(sFinal, /array<vec4<u32>>/);
         }
         assert.match(sFinal, /var<workgroup> srcTile:/);
         assert.match(sFinal, /pack4x8unorm/);

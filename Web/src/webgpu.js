@@ -14,6 +14,7 @@ import {
   buildConvIn3Shader,
   buildConvWinogradF23Shader,
   buildFinalD2SRgbOutShader,
+  buildFinalD2SWinogradF23Shader,
   buildPresentShader,
   d2sDispatchConfig,
   denseDispatchConfig,
@@ -386,22 +387,48 @@ export class WebGPUUpscaler {
           ),
         };
       } else if (layer.role === "features_d2s") {
-        dispatchCfg = d2sDispatchConfig({ scale: modelScale, useF16: wantF16 });
-        packed = packLayerParams(slice, null, wantF16);
-        const key = `d2s:${layer.c_in}:${modelScale}:${manifest.input_skip}:${skipMode}:${!hasMixGlobal}:${wantF16}`;
-        entrySpec = {
-          kind: "single",
-          pipeline: getOrCompile(key, hasMixGlobal ? pLayouts.d2s5 : pLayouts.d2s6, () =>
-            buildFinalD2SRgbOutShader({
-              cInV4: layer.c_in / 4,
-              scale: modelScale,
-              inputSkip: manifest.input_skip,
-              skipMode,
-              fuseSkip: !hasMixGlobal,
-              useF16: wantF16,
-            }),
-          ),
-        };
+        const cInV4 = layer.c_in / 4;
+        const cOutV4 = layer.c_out / 4;
+        dispatchCfg = d2sDispatchConfig({
+          cInV4,
+          scale: modelScale,
+          skipMode,
+          useF16: wantF16,
+          maxWorkgroupStorageBytes: maxWgStorage,
+        });
+        if (dispatchCfg.winograd) {
+          packed = packWinogradF23Params(slice, cInV4, cOutV4, null, wantF16);
+          const key = `d2sWino23:${layer.c_in}:${modelScale}:${manifest.input_skip}:${skipMode}:${!hasMixGlobal}:${wantF16}:${useSubgroups}:${maxWgStorage >= 32768}`;
+          entrySpec = {
+            pipeline: getOrCompile(key, hasMixGlobal ? pLayouts.d2s5 : pLayouts.d2s6, () =>
+              buildFinalD2SWinogradF23Shader({
+                cInV4,
+                scale: modelScale,
+                inputSkip: manifest.input_skip,
+                skipMode,
+                fuseSkip: !hasMixGlobal,
+                useF16: wantF16,
+                useSubgroups,
+                maxWorkgroupStorageBytes: maxWgStorage,
+              }),
+            ),
+          };
+        } else {
+          packed = packLayerParams(slice, null, wantF16);
+          const key = `d2s:${layer.c_in}:${modelScale}:${manifest.input_skip}:${skipMode}:${!hasMixGlobal}:${wantF16}`;
+          entrySpec = {
+            pipeline: getOrCompile(key, hasMixGlobal ? pLayouts.d2s5 : pLayouts.d2s6, () =>
+              buildFinalD2SRgbOutShader({
+                cInV4,
+                scale: modelScale,
+                inputSkip: manifest.input_skip,
+                skipMode,
+                fuseSkip: !hasMixGlobal,
+                useF16: wantF16,
+              }),
+            ),
+          };
+        }
       } else {
         const cInV4 = layer.c_in / 4;
         const cOutV4 = layer.c_out / 4;

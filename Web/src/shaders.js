@@ -113,8 +113,25 @@ export function in3DispatchConfig() {
   return { outTileX: WG_X, outTileY: WG_Y, gz: 1 };
 }
 
-export function d2sDispatchConfig() {
-  return { outTileX: WG_X, outTileY: WG_Y, gz: 1 };
+export function d2sDispatchConfig({ cInV4 = 0, scale = 2, skipMode = "bilinear", useF16 = false, maxWorkgroupStorageBytes = 16384 } = {}) {
+  if (useWinogradD2S({ cInV4, scale, skipMode, useF16, maxWorkgroupStorageBytes })) {
+    return { outTileX: 16, outTileY: 16, gz: 1, winograd: true };
+  }
+  return { outTileX: WG_X, outTileY: WG_Y, gz: 1, winograd: false };
+}
+
+/**
+ * Returns true if features_d2s qualifies for fused Winograd F(2x2, 3x3) + PixelShuffle + skip.
+ * Used for 2x wide layers (cOutV4=3: fits in 1 register pass with zero spills); 4x wide layers
+ * (cOutV4=12) use direct coalesced vec4<u32> stores to avoid multi-pass input reloads and VGPR spill.
+ */
+export function useWinogradD2S({ cInV4, scale = 2, skipMode = "bilinear", useF16 = false, maxWorkgroupStorageBytes = 16384 }) {
+  if (cInV4 < 4 || scale !== 2) return false;
+  const vec4Bytes = useF16 ? 8 : 16;
+  const srcPad = skipMode === "catmull_rom" ? 2 : 1;
+  const srcTileBytes = (16 + srcPad * 2) * (16 + srcPad * 2) * 16;
+  const minLdsBytes = 1024 * vec4Bytes;
+  return minLdsBytes + srcTileBytes <= maxWorkgroupStorageBytes;
 }
 
 /**
@@ -597,137 +614,16 @@ export function buildFinalD2SRgbOutShader({
   const skipBufBinding = fuseSkip ? `@group(0) @binding(5) var<storage, read> skipBuf: array<${t.V4}>;\n` : "";
   const tileLoadExpr = fuseSkip ? "mixBuf[idx] + skipBuf[idx]" : "mixBuf[idx]";
 
-  let skipAndWriteBody;
-  if (skipMode === "bilinear") {
-    if (scale === 2) {
-      skipAndWriteBody = `
-  let sr0 = lid.y * ${srcTileW}u + lid.x;
-  let sr1 = sr0 + ${srcTileW}u;
-  let sr2 = sr1 + ${srcTileW}u;
-  let h00 = srcTile[sr0] * 0.25 + srcTile[sr0 + 1u] * 0.75;
-  let h01 = srcTile[sr0 + 1u] * 0.75 + srcTile[sr0 + 2u] * 0.25;
-  let h10 = srcTile[sr1] * 0.25 + srcTile[sr1 + 1u] * 0.75;
-  let h11 = srcTile[sr1 + 1u] * 0.75 + srcTile[sr1 + 2u] * 0.25;
-  let h20 = srcTile[sr2] * 0.25 + srcTile[sr2 + 1u] * 0.75;
-  let h21 = srcTile[sr2 + 1u] * 0.75 + srcTile[sr2 + 2u] * 0.25;
-
-  let ox = (u.dstX + gid.x) * 2u;
-  let oy = (u.dstY + gid.y) * 2u;
-  let row0 = oy * u.outW + ox;
-  let row1 = row0 + u.outW;
-  outBuf[row0] = packOut(acc0.x, acc1.x, acc2.x, h00 * 0.25 + h10 * 0.75);
-  outBuf[row0 + 1u] = packOut(acc0.y, acc1.y, acc2.y, h01 * 0.25 + h11 * 0.75);
-  outBuf[row1] = packOut(acc0.z, acc1.z, acc2.z, h10 * 0.75 + h20 * 0.25);
-  outBuf[row1 + 1u] = packOut(acc0.w, acc1.w, acc2.w, h11 * 0.75 + h21 * 0.25);`;
-    } else {
-      skipAndWriteBody = `
-  let sr0 = lid.y * ${srcTileW}u + lid.x;
-  let sr1 = sr0 + ${srcTileW}u;
-  let sr2 = sr1 + ${srcTileW}u;
-  let h00 = srcTile[sr0] * 0.375 + srcTile[sr0 + 1u] * 0.625;
-  let h01 = srcTile[sr0] * 0.125 + srcTile[sr0 + 1u] * 0.875;
-  let h02 = srcTile[sr0 + 1u] * 0.875 + srcTile[sr0 + 2u] * 0.125;
-  let h03 = srcTile[sr0 + 1u] * 0.625 + srcTile[sr0 + 2u] * 0.375;
-
-  let h10 = srcTile[sr1] * 0.375 + srcTile[sr1 + 1u] * 0.625;
-  let h11 = srcTile[sr1] * 0.125 + srcTile[sr1 + 1u] * 0.875;
-  let h12 = srcTile[sr1 + 1u] * 0.875 + srcTile[sr1 + 2u] * 0.125;
-  let h13 = srcTile[sr1 + 1u] * 0.625 + srcTile[sr1 + 2u] * 0.375;
-
-  let h20 = srcTile[sr2] * 0.375 + srcTile[sr2 + 1u] * 0.625;
-  let h21 = srcTile[sr2] * 0.125 + srcTile[sr2 + 1u] * 0.875;
-  let h22 = srcTile[sr2 + 1u] * 0.875 + srcTile[sr2 + 2u] * 0.125;
-  let h23 = srcTile[sr2 + 1u] * 0.625 + srcTile[sr2 + 2u] * 0.375;
-
-  let ox = (u.dstX + gid.x) * 4u;
-  let oy = (u.dstY + gid.y) * 4u;
-  let row0 = oy * u.outW + ox;
-  let row1 = row0 + u.outW;
-  let row2 = row1 + u.outW;
-  let row3 = row2 + u.outW;
-
-  outBuf[row0] = packOut(acc0.x, acc4.x, acc8.x, h00 * 0.375 + h10 * 0.625);
-  outBuf[row0 + 1u] = packOut(acc0.y, acc4.y, acc8.y, h01 * 0.375 + h11 * 0.625);
-  outBuf[row0 + 2u] = packOut(acc0.z, acc4.z, acc8.z, h02 * 0.375 + h12 * 0.625);
-  outBuf[row0 + 3u] = packOut(acc0.w, acc4.w, acc8.w, h03 * 0.375 + h13 * 0.625);
-
-  outBuf[row1] = packOut(acc1.x, acc5.x, acc9.x, h00 * 0.125 + h10 * 0.875);
-  outBuf[row1 + 1u] = packOut(acc1.y, acc5.y, acc9.y, h01 * 0.125 + h11 * 0.875);
-  outBuf[row1 + 2u] = packOut(acc1.z, acc5.z, acc9.z, h02 * 0.125 + h12 * 0.875);
-  outBuf[row1 + 3u] = packOut(acc1.w, acc5.w, acc9.w, h03 * 0.125 + h13 * 0.875);
-
-  outBuf[row2] = packOut(acc2.x, acc6.x, acc10.x, h10 * 0.875 + h20 * 0.125);
-  outBuf[row2 + 1u] = packOut(acc2.y, acc6.y, acc10.y, h11 * 0.875 + h21 * 0.125);
-  outBuf[row2 + 2u] = packOut(acc2.z, acc6.z, acc10.z, h12 * 0.875 + h22 * 0.125);
-  outBuf[row2 + 3u] = packOut(acc2.w, acc6.w, acc10.w, h13 * 0.875 + h23 * 0.125);
-
-  outBuf[row3] = packOut(acc3.x, acc7.x, acc11.x, h10 * 0.625 + h20 * 0.375);
-  outBuf[row3 + 1u] = packOut(acc3.y, acc7.y, acc11.y, h11 * 0.625 + h21 * 0.375);
-  outBuf[row3 + 2u] = packOut(acc3.z, acc7.z, acc11.z, h12 * 0.625 + h22 * 0.375);
-  outBuf[row3 + 3u] = packOut(acc3.w, acc7.w, acc11.w, h13 * 0.625 + h23 * 0.375);`;
-    }
-  } else if (scale === 2) {
-    const w75 = catmullRomWeightsExact(0.75);
-    const w25 = catmullRomWeightsExact(0.25);
-    const f = (v) => v.toFixed(8);
-    const hRows = [];
-    for (let r = 0; r < 5; r++) {
-      hRows.push(`  let sr${r} = (lid.y + ${r}u) * ${srcTileW}u + lid.x;`);
-      hRows.push(
-        `  let h${r}_0 = srcTile[sr${r}] * ${f(w75[0])} + srcTile[sr${r} + 1u] * ${f(w75[1])} + srcTile[sr${r} + 2u] * ${f(w75[2])} + srcTile[sr${r} + 3u] * ${f(w75[3])};`,
-      );
-      hRows.push(
-        `  let h${r}_1 = srcTile[sr${r} + 1u] * ${f(w25[0])} + srcTile[sr${r} + 2u] * ${f(w25[1])} + srcTile[sr${r} + 3u] * ${f(w25[2])} + srcTile[sr${r} + 4u] * ${f(w25[3])};`,
-      );
-    }
-    skipAndWriteBody = `
-${hRows.join("\n")}
-  let ox = (u.dstX + gid.x) * 2u;
-  let oy = (u.dstY + gid.y) * 2u;
-  let row0 = oy * u.outW + ox;
-  let row1 = row0 + u.outW;
-  outBuf[row0] = packOut(acc0.x, acc1.x, acc2.x, h0_0 * ${f(w75[0])} + h1_0 * ${f(w75[1])} + h2_0 * ${f(w75[2])} + h3_0 * ${f(w75[3])});
-  outBuf[row0 + 1u] = packOut(acc0.y, acc1.y, acc2.y, h0_1 * ${f(w75[0])} + h1_1 * ${f(w75[1])} + h2_1 * ${f(w75[2])} + h3_1 * ${f(w75[3])});
-  outBuf[row1] = packOut(acc0.z, acc1.z, acc2.z, h1_0 * ${f(w25[0])} + h2_0 * ${f(w25[1])} + h3_0 * ${f(w25[2])} + h4_0 * ${f(w25[3])});
-  outBuf[row1 + 1u] = packOut(acc0.w, acc1.w, acc2.w, h1_1 * ${f(w25[0])} + h2_1 * ${f(w25[1])} + h3_1 * ${f(w25[2])} + h4_1 * ${f(w25[3])});`;
-  } else {
-    const phases = [
-      { w: catmullRomWeightsExact(0.625), shift: 0 },
-      { w: catmullRomWeightsExact(0.875), shift: 0 },
-      { w: catmullRomWeightsExact(0.125), shift: 1 },
-      { w: catmullRomWeightsExact(0.375), shift: 1 },
-    ];
-    const f = (v) => v.toFixed(8);
-    const lines = [];
-    for (let r = 0; r < 5; r++) {
-      lines.push(`  let sr${r} = (lid.y + ${r}u) * ${srcTileW}u + lid.x;`);
-      lines.push(
-        `  let p${r}_0 = srcTile[sr${r}]; let p${r}_1 = srcTile[sr${r} + 1u]; let p${r}_2 = srcTile[sr${r} + 2u]; let p${r}_3 = srcTile[sr${r} + 3u]; let p${r}_4 = srcTile[sr${r} + 4u];`,
-      );
-      for (let dx = 0; dx < 4; dx++) {
-        const { w, shift } = phases[dx];
-        lines.push(
-          `  let h${r}_${dx} = p${r}_${shift} * ${f(w[0])} + p${r}_${shift + 1} * ${f(w[1])} + p${r}_${shift + 2} * ${f(w[2])} + p${r}_${shift + 3} * ${f(w[3])};`,
-        );
-      }
-    }
-    lines.push(`  let ox = (u.dstX + gid.x) * 4u;`);
-    lines.push(`  let oy = (u.dstY + gid.y) * 4u;`);
-    lines.push(`  let row0 = oy * u.outW + ox;`);
-    lines.push(`  let row1 = row0 + u.outW;`);
-    lines.push(`  let row2 = row1 + u.outW;`);
-    lines.push(`  let row3 = row2 + u.outW;`);
-    const comps = ["x", "y", "z", "w"];
-    for (let dy = 0; dy < 4; dy++) {
-      const { w, shift } = phases[dy];
-      for (let dx = 0; dx < 4; dx++) {
-        const c = comps[dx];
-        const bExpr = `h${shift}_${dx} * ${f(w[0])} + h${shift + 1}_${dx} * ${f(w[1])} + h${shift + 2}_${dx} * ${f(w[2])} + h${shift + 3}_${dx} * ${f(w[3])}`;
-        lines.push(`  outBuf[row${dy} + ${dx}u] = packOut(acc${dy}.${c}, acc${4 + dy}.${c}, acc${8 + dy}.${c}, ${bExpr});`);
-      }
-    }
-    skipAndWriteBody = "\n" + lines.join("\n");
-  }
+  const outVecType = scale === 2 ? "vec2<u32>" : "vec4<u32>";
+  const skipAndWriteBody = buildD2SSkipAndWriteBody({
+    scale,
+    skipMode,
+    srcTileW,
+    lxExpr: "lid.x",
+    lyExpr: "lid.y",
+    oxExpr: "gid.x",
+    oyExpr: "gid.y",
+  });
 
   const outV4 = scale === 2 ? 3 : 12;
   const accDecls = [];
@@ -756,7 +652,7 @@ const SRC_TILE_H: u32 = ${srcTileH}u;
 @group(0) @binding(1) var<storage, read> mixBuf: array<${t.V4}>;
 @group(0) @binding(2) var<storage, read> params: array<${t.V4}>;
 @group(0) @binding(3) var<storage, read> srcBuf: array<u32>;
-@group(0) @binding(4) var<storage, read_write> outBuf: array<u32>;
+@group(0) @binding(4) var<storage, read_write> outBuf: array<${outVecType}>;
 ${skipBufBinding}
 var<workgroup> tile: array<${t.V4}, ${sharedElems}>;
 var<workgroup> srcTile: array<vec4<f32>, ${srcTileArea}>;
@@ -833,6 +729,426 @@ ${macStmts.join("\n")}
   workgroupBarrier();
 
   if (!inAct) {
+    return;
+  }
+
+${skipAndWriteBody}
+}
+`;
+}
+
+function buildD2SSkipAndWriteBody({ scale, skipMode, srcTileW, lxExpr, lyExpr, oxExpr, oyExpr }) {
+  // Vectorized coalesced stores: outW and ox are guaranteed multiples of scale (2 -> vec2<u32>, 4 -> vec4<u32>).
+  if (skipMode === "bilinear") {
+    if (scale === 2) {
+      return `
+  let sr0 = ${lyExpr} * ${srcTileW}u + ${lxExpr};
+  let sr1 = sr0 + ${srcTileW}u;
+  let sr2 = sr1 + ${srcTileW}u;
+  let h00 = srcTile[sr0] * 0.25 + srcTile[sr0 + 1u] * 0.75;
+  let h01 = srcTile[sr0 + 1u] * 0.75 + srcTile[sr0 + 2u] * 0.25;
+  let h10 = srcTile[sr1] * 0.25 + srcTile[sr1 + 1u] * 0.75;
+  let h11 = srcTile[sr1 + 1u] * 0.75 + srcTile[sr1 + 2u] * 0.25;
+  let h20 = srcTile[sr2] * 0.25 + srcTile[sr2 + 1u] * 0.75;
+  let h21 = srcTile[sr2 + 1u] * 0.75 + srcTile[sr2 + 2u] * 0.25;
+
+  let ox2 = u.dstX + ${oxExpr};
+  let oy = (u.dstY + ${oyExpr}) * 2u;
+  let outW2 = u.outW >> 1u;
+  let row0 = oy * outW2 + ox2;
+  let row1 = row0 + outW2;
+  outBuf[row0] = vec2<u32>(
+    packOut(acc0.x, acc1.x, acc2.x, h00 * 0.25 + h10 * 0.75),
+    packOut(acc0.y, acc1.y, acc2.y, h01 * 0.25 + h11 * 0.75),
+  );
+  outBuf[row1] = vec2<u32>(
+    packOut(acc0.z, acc1.z, acc2.z, h10 * 0.75 + h20 * 0.25),
+    packOut(acc0.w, acc1.w, acc2.w, h11 * 0.75 + h21 * 0.25),
+  );`;
+    }
+    return `
+  let sr0 = ${lyExpr} * ${srcTileW}u + ${lxExpr};
+  let sr1 = sr0 + ${srcTileW}u;
+  let sr2 = sr1 + ${srcTileW}u;
+  let h00 = srcTile[sr0] * 0.375 + srcTile[sr0 + 1u] * 0.625;
+  let h01 = srcTile[sr0] * 0.125 + srcTile[sr0 + 1u] * 0.875;
+  let h02 = srcTile[sr0 + 1u] * 0.875 + srcTile[sr0 + 2u] * 0.125;
+  let h03 = srcTile[sr0 + 1u] * 0.625 + srcTile[sr0 + 2u] * 0.375;
+
+  let h10 = srcTile[sr1] * 0.375 + srcTile[sr1 + 1u] * 0.625;
+  let h11 = srcTile[sr1] * 0.125 + srcTile[sr1 + 1u] * 0.875;
+  let h12 = srcTile[sr1 + 1u] * 0.875 + srcTile[sr1 + 2u] * 0.125;
+  let h13 = srcTile[sr1 + 1u] * 0.625 + srcTile[sr1 + 2u] * 0.375;
+
+  let h20 = srcTile[sr2] * 0.375 + srcTile[sr2 + 1u] * 0.625;
+  let h21 = srcTile[sr2] * 0.125 + srcTile[sr2 + 1u] * 0.875;
+  let h22 = srcTile[sr2 + 1u] * 0.875 + srcTile[sr2 + 2u] * 0.125;
+  let h23 = srcTile[sr2 + 1u] * 0.625 + srcTile[sr2 + 2u] * 0.375;
+
+  let ox4 = u.dstX + ${oxExpr};
+  let oy = (u.dstY + ${oyExpr}) * 4u;
+  let outW4 = u.outW >> 2u;
+  let row0 = oy * outW4 + ox4;
+  let row1 = row0 + outW4;
+  let row2 = row1 + outW4;
+  let row3 = row2 + outW4;
+
+  outBuf[row0] = vec4<u32>(
+    packOut(acc0.x, acc4.x, acc8.x, h00 * 0.375 + h10 * 0.625),
+    packOut(acc0.y, acc4.y, acc8.y, h01 * 0.375 + h11 * 0.625),
+    packOut(acc0.z, acc4.z, acc8.z, h02 * 0.375 + h12 * 0.625),
+    packOut(acc0.w, acc4.w, acc8.w, h03 * 0.375 + h13 * 0.625),
+  );
+  outBuf[row1] = vec4<u32>(
+    packOut(acc1.x, acc5.x, acc9.x, h00 * 0.125 + h10 * 0.875),
+    packOut(acc1.y, acc5.y, acc9.y, h01 * 0.125 + h11 * 0.875),
+    packOut(acc1.z, acc5.z, acc9.z, h02 * 0.125 + h12 * 0.875),
+    packOut(acc1.w, acc5.w, acc9.w, h03 * 0.125 + h13 * 0.875),
+  );
+  outBuf[row2] = vec4<u32>(
+    packOut(acc2.x, acc6.x, acc10.x, h10 * 0.875 + h20 * 0.125),
+    packOut(acc2.y, acc6.y, acc10.y, h11 * 0.875 + h21 * 0.125),
+    packOut(acc2.z, acc6.z, acc10.z, h12 * 0.875 + h22 * 0.125),
+    packOut(acc2.w, acc6.w, acc10.w, h13 * 0.875 + h23 * 0.125),
+  );
+  outBuf[row3] = vec4<u32>(
+    packOut(acc3.x, acc7.x, acc11.x, h10 * 0.625 + h20 * 0.375),
+    packOut(acc3.y, acc7.y, acc11.y, h11 * 0.625 + h21 * 0.375),
+    packOut(acc3.z, acc7.z, acc11.z, h12 * 0.625 + h22 * 0.375),
+    packOut(acc3.w, acc7.w, acc11.w, h13 * 0.625 + h23 * 0.375),
+  );`;
+  }
+  if (scale === 2) {
+    const w75 = catmullRomWeightsExact(0.75);
+    const w25 = catmullRomWeightsExact(0.25);
+    const f = (v) => v.toFixed(8);
+    const hRows = [];
+    for (let r = 0; r < 5; r++) {
+      hRows.push(`  let sr${r} = (${lyExpr} + ${r}u) * ${srcTileW}u + ${lxExpr};`);
+      hRows.push(
+        `  let h${r}_0 = srcTile[sr${r}] * ${f(w75[0])} + srcTile[sr${r} + 1u] * ${f(w75[1])} + srcTile[sr${r} + 2u] * ${f(w75[2])} + srcTile[sr${r} + 3u] * ${f(w75[3])};`,
+      );
+      hRows.push(
+        `  let h${r}_1 = srcTile[sr${r} + 1u] * ${f(w25[0])} + srcTile[sr${r} + 2u] * ${f(w25[1])} + srcTile[sr${r} + 3u] * ${f(w25[2])} + srcTile[sr${r} + 4u] * ${f(w25[3])};`,
+      );
+    }
+    return `
+${hRows.join("\n")}
+  let ox2 = u.dstX + ${oxExpr};
+  let oy = (u.dstY + ${oyExpr}) * 2u;
+  let outW2 = u.outW >> 1u;
+  let row0 = oy * outW2 + ox2;
+  let row1 = row0 + outW2;
+  outBuf[row0] = vec2<u32>(
+    packOut(acc0.x, acc1.x, acc2.x, h0_0 * ${f(w75[0])} + h1_0 * ${f(w75[1])} + h2_0 * ${f(w75[2])} + h3_0 * ${f(w75[3])}),
+    packOut(acc0.y, acc1.y, acc2.y, h0_1 * ${f(w75[0])} + h1_1 * ${f(w75[1])} + h2_1 * ${f(w75[2])} + h3_1 * ${f(w75[3])}),
+  );
+  outBuf[row1] = vec2<u32>(
+    packOut(acc0.z, acc1.z, acc2.z, h1_0 * ${f(w25[0])} + h2_0 * ${f(w25[1])} + h3_0 * ${f(w25[2])} + h4_0 * ${f(w25[3])}),
+    packOut(acc0.w, acc1.w, acc2.w, h1_1 * ${f(w25[0])} + h2_1 * ${f(w25[1])} + h3_1 * ${f(w25[2])} + h4_1 * ${f(w25[3])}),
+  );`;
+  }
+  const phases = [
+    { w: catmullRomWeightsExact(0.625), shift: 0 },
+    { w: catmullRomWeightsExact(0.875), shift: 0 },
+    { w: catmullRomWeightsExact(0.125), shift: 1 },
+    { w: catmullRomWeightsExact(0.375), shift: 1 },
+  ];
+  const f = (v) => v.toFixed(8);
+  const lines = [];
+  for (let r = 0; r < 5; r++) {
+    lines.push(`  let sr${r} = (${lyExpr} + ${r}u) * ${srcTileW}u + ${lxExpr};`);
+    lines.push(
+      `  let p${r}_0 = srcTile[sr${r}]; let p${r}_1 = srcTile[sr${r} + 1u]; let p${r}_2 = srcTile[sr${r} + 2u]; let p${r}_3 = srcTile[sr${r} + 3u]; let p${r}_4 = srcTile[sr${r} + 4u];`,
+    );
+    for (let dx = 0; dx < 4; dx++) {
+      const { w, shift } = phases[dx];
+      lines.push(
+        `  let h${r}_${dx} = p${r}_${shift} * ${f(w[0])} + p${r}_${shift + 1} * ${f(w[1])} + p${r}_${shift + 2} * ${f(w[2])} + p${r}_${shift + 3} * ${f(w[3])};`,
+      );
+    }
+  }
+  lines.push(`  let ox4 = u.dstX + ${oxExpr};`);
+  lines.push(`  let oy = (u.dstY + ${oyExpr}) * 4u;`);
+  lines.push(`  let outW4 = u.outW >> 2u;`);
+  lines.push(`  let row0 = oy * outW4 + ox4;`);
+  lines.push(`  let row1 = row0 + outW4;`);
+  lines.push(`  let row2 = row1 + outW4;`);
+  lines.push(`  let row3 = row2 + outW4;`);
+  const comps = ["x", "y", "z", "w"];
+  for (let dy = 0; dy < 4; dy++) {
+    const { w, shift } = phases[dy];
+    const items = [];
+    for (let dx = 0; dx < 4; dx++) {
+      const c = comps[dx];
+      const bExpr = `h${shift}_${dx} * ${f(w[0])} + h${shift + 1}_${dx} * ${f(w[1])} + h${shift + 2}_${dx} * ${f(w[2])} + h${shift + 3}_${dx} * ${f(w[3])}`;
+      items.push(`    packOut(acc${dy}.${c}, acc${4 + dy}.${c}, acc${8 + dy}.${c}, ${bExpr})`);
+    }
+    lines.push(`  outBuf[row${dy}] = vec4<u32>(\n${items.join(",\n")},\n  );`);
+  }
+  return "\n" + lines.join("\n");
+}
+
+/**
+ * Fused Wave64-Uniform Single-Pass Winograd F(2x2, 3x3) final PixelShuffle + RGB skip shader.
+ * Accelerates wide features_d2s layers (C4F32 2x/4x, R6F48 2x) by 2.25x fewer MACs while
+ * fusing RGB skip interpolation and pack4x8unorm directly into Phase 3.
+ */
+export function buildFinalD2SWinogradF23Shader({
+  cInV4,
+  scale = 2,
+  inputSkip = true,
+  skipMode = "bilinear",
+  fuseSkip = false,
+  useF16 = false,
+  useSubgroups = false,
+  maxWorkgroupStorageBytes = 16384,
+}) {
+  const t = types(useF16);
+  const cOutV4 = scale === 2 ? 3 : 12;
+  const vec4Bytes = useF16 ? 8 : 16;
+  const srcPad = skipMode === "catmull_rom" ? 2 : 1;
+  const srcTileW = 16 + srcPad * 2;
+  const srcTileH = 16 + srcPad * 2;
+  const srcTileArea = srcTileW * srcTileH;
+  const srcTileBytes = srcTileArea * 16;
+  const availLdsBytes = maxWorkgroupStorageBytes - srcTileBytes;
+  const zBlk = Math.min(cInV4, availLdsBytes >= 4 * 324 * vec4Bytes ? 4 : availLdsBytes >= 2 * 324 * vec4Bytes ? 2 : 1);
+  // In f32 scale=4 (cOutV4=12), process 4 output vec4s per channel pass (R, G, B) to avoid VGPR spilling.
+  const passPBlk = !useF16 && cOutV4 === 12 ? 4 : cOutV4;
+  const numPasses = cOutV4 / passPBlk;
+  const p3Batch = useF16 && passPBlk % 2 === 0 && availLdsBytes >= 2048 * vec4Bytes ? 2 : 1;
+  const ldsElems = Math.max(zBlk * 324, p3Batch * 1024);
+
+  const enableHeader = `${t.enable}${useSubgroups ? "enable subgroups;\n" : ""}`;
+  const waveExpr = useSubgroups ? "subgroupBroadcastFirst(lid.y)" : "lid.y";
+  const skipExpr = inputSkip ? " + baseRgba.rgb" : "";
+  const cast3 = useF16
+    ? "vec3<f32>(f32(rVal), f32(gVal), f32(bVal))"
+    : "vec3<f32>(rVal, gVal, bVal)";
+  const skipBufBinding = fuseSkip ? `@group(0) @binding(5) var<storage, read> skipBuf: array<${t.V4}>;\n` : "";
+  const tileLoadExpr = (pixExpr, zExpr) =>
+    fuseSkip
+      ? `mixBuf[(${zExpr}) * planeStride + ${pixExpr}] + skipBuf[(${zExpr}) * planeStride + ${pixExpr}]`
+      : `mixBuf[(${zExpr}) * planeStride + ${pixExpr}]`;
+
+  const zLoadLines = [];
+  for (let zi = 0; zi < zBlk; zi++) {
+    const zExpr = `z0 + ${zi}u`;
+    const body = `      lds[${zi * 324}u + lidx] = select(${t.zeroV4}, ${tileLoadExpr("gPix0", zExpr)}, inB0);
+      if (hasPix1) { lds[${zi * 324 + 256}u + lidx] = select(${t.zeroV4}, ${tileLoadExpr("gPix1", zExpr)}, inB1); }`;
+    if (cInV4 % zBlk === 0) {
+      zLoadLines.push(body);
+    } else {
+      zLoadLines.push(`      if (${zi}u < zCount) {\n${body}\n      }`);
+    }
+  }
+
+  const accOutDecls = [];
+  for (let p = 0; p < cOutV4; p++) {
+    accOutDecls.push(`  var acc${p} = ${t.zeroV4};`);
+  }
+
+  const passBlocks = [];
+  for (let passIdx = 0; passIdx < numPasses; passIdx++) {
+    const pStart = passIdx * passPBlk;
+    const mDecls = [];
+    for (let pi = 0; pi < passPBlk; pi++) {
+      mDecls.push(
+        `    var m0_${pi} = ${t.zeroV4}; var m1_${pi} = ${t.zeroV4}; var m2_${pi} = ${t.zeroV4}; var m3_${pi} = ${t.zeroV4};`,
+      );
+    }
+    const macLines = [];
+    for (let fk = 0; fk < 4; fk++) {
+      macLines.push(`          {`);
+      macLines.push(`            let wF = wBase + ${fk * cInV4 * cOutV4 * 4}u;`);
+      for (let pi = 0; pi < passPBlk; pi++) {
+        const off = pi * 4;
+        macLines.push(
+          `            m${fk}_${pi} += ${t.M4}(params[wF + ${off}u], params[wF + ${off + 1}u], params[wF + ${off + 2}u], params[wF + ${off + 3}u]) * v${fk};`,
+        );
+      }
+      macLines.push(`          }`);
+    }
+
+    const p3Blocks = [];
+    for (let pb = 0; pb < passPBlk; pb += p3Batch) {
+      const storeLds = [];
+      const extractAcc = [];
+      for (let bi = 0; bi < p3Batch; bi++) {
+        const pi = pb + bi;
+        const pGlobal = pStart + pi;
+        const bOff = bi * 1024;
+        storeLds.push(
+          `      lds[${bOff}u + (f0 + 0u) * 64u + lane] = m0_${pi};`,
+          `      lds[${bOff}u + (f0 + 1u) * 64u + lane] = m1_${pi};`,
+          `      lds[${bOff}u + (f0 + 2u) * 64u + lane] = m2_${pi};`,
+          `      lds[${bOff}u + (f0 + 3u) * 64u + lane] = m3_${pi};`,
+        );
+        extractAcc.push(`        {
+          let bOff = ${bOff}u + p3Tile;
+          var val: ${t.V4};
+          if (p3SubY == 0u) {
+            let sEnd = lds[bOff + (0u + p3CEnd) * 64u] + lds[bOff + (4u + p3CEnd) * 64u] + lds[bOff + (8u + p3CEnd) * 64u];
+            let s1 = lds[bOff + 1u * 64u] + lds[bOff + 5u * 64u] + lds[bOff + 9u * 64u];
+            let s2 = lds[bOff + 2u * 64u] + lds[bOff + 6u * 64u] + lds[bOff + 10u * 64u];
+            val = select(sEnd + s1 + s2, s1 - s2 - sEnd, p3SubX == 1u) + params[${pGlobal}u];
+          } else {
+            let sEnd = lds[bOff + (4u + p3CEnd) * 64u] - lds[bOff + (8u + p3CEnd) * 64u] - lds[bOff + (12u + p3CEnd) * 64u];
+            let s1 = lds[bOff + 5u * 64u] - lds[bOff + 9u * 64u] - lds[bOff + 13u * 64u];
+            let s2 = lds[bOff + 6u * 64u] - lds[bOff + 10u * 64u] - lds[bOff + 14u * 64u];
+            val = select(sEnd + s1 + s2, s1 - s2 - sEnd, p3SubX == 1u) + params[${pGlobal}u];
+          }
+          acc${pGlobal} = val;
+        }`);
+      }
+      const needTrail = pb + p3Batch < passPBlk || passIdx + 1 < numPasses;
+      p3Blocks.push(`    {
+${storeLds.join("\n")}
+      workgroupBarrier();
+      if (p3InAct) {
+${extractAcc.join("\n")}
+      }${needTrail ? "\n      workgroupBarrier();" : ""}
+    }`);
+    }
+
+    passBlocks.push(`  {
+${mDecls.join("\n")}
+    let wWaveBase = ${cOutV4}u + (f0 * ${cInV4 * cOutV4}u + ${pStart}u) * 4u;
+    for (var z0 = 0u; z0 < C_IN_V4; z0 += Z_BLK) {
+      let zCount = min(Z_BLK, C_IN_V4 - z0);
+${zLoadLines.join("\n")}
+      workgroupBarrier();
+      if (inAct) {
+        for (var zi = 0u; zi < zCount; zi++) {
+          let zTile = zi * 324u;
+          let a0 = lds[zTile + rA];      let a1 = lds[zTile + rA + 1u];
+          let a2 = lds[zTile + rA + 2u]; let a3 = lds[zTile + rA + 3u];
+          let b0 = lds[zTile + rB];      let b1 = lds[zTile + rB + 1u];
+          let b2 = lds[zTile + rB + 2u]; let b3 = lds[zTile + rB + 3u];
+          let t0 = select(a0 - b0, a0 + b0, isAdd);
+          let t1 = select(a1 - b1, a1 + b1, isAdd);
+          let t2 = select(a2 - b2, a2 + b2, isAdd);
+          let t3 = select(a3 - b3, a3 + b3, isAdd);
+          let v0 = t0 - t2;
+          let v1 = t1 + t2;
+          let v2 = t2 - t1;
+          let v3 = t1 - t3;
+          let wBase = wWaveBase + (z0 + zi) * ${cOutV4 * 4}u;
+${macLines.join("\n")}
+        }
+      }
+      workgroupBarrier();
+    }
+${p3Blocks.join("\n")}
+  }`);
+  }
+
+  const skipAndWriteBody = buildD2SSkipAndWriteBody({
+    scale,
+    skipMode,
+    srcTileW,
+    lxExpr: "p3OxL",
+    lyExpr: "p3OyL",
+    oxExpr: "p3Ox",
+    oyExpr: "p3Oy",
+  });
+
+  return /* wgsl */ `${enableHeader}
+${TILE_PARAMS_STRUCT}
+
+const C_IN_V4: u32 = ${cInV4}u;
+const Z_BLK: u32 = ${zBlk}u;
+const SRC_TILE_W: u32 = ${srcTileW}u;
+const SRC_TILE_H: u32 = ${srcTileH}u;
+const SRC_TILE_AREA: u32 = ${srcTileArea}u;
+
+@group(0) @binding(0) var<uniform> u: TileParams;
+@group(0) @binding(1) var<storage, read> mixBuf: array<${t.V4}>;
+@group(0) @binding(2) var<storage, read> params: array<${t.V4}>;
+@group(0) @binding(3) var<storage, read> srcBuf: array<u32>;
+@group(0) @binding(4) var<storage, read_write> outBuf: array<${scale === 2 ? "vec2<u32>" : "vec4<u32>"}>;
+${skipBufBinding}
+var<workgroup> lds: array<${t.V4}, ${ldsElems}>;
+var<workgroup> srcTile: array<vec4<f32>, ${srcTileArea}>;
+
+fn packOut(rVal: ${t.F}, gVal: ${t.F}, bVal: ${t.F}, baseRgba: vec4<f32>) -> u32 {
+  let resRgb = ${cast3};
+  let rgbOut = clamp(resRgb${skipExpr}, vec3<f32>(0.0), vec3<f32>(1.0));
+  let aOut = clamp(baseRgba.a, 0.0, 1.0);
+  return pack4x8unorm(vec4<f32>(rgbOut, aOut));
+}
+
+@compute @workgroup_size(64, 4, 1)
+fn main(
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(local_invocation_index) lidx: u32,
+  @builtin(workgroup_id) wid: vec3<u32>,
+) {
+  let lane = lid.x;
+  let wave = ${waveExpr};
+  let f0 = wave * 4u;
+
+  let baseX = i32(u.actX + wid.x * 16u) - 1;
+  let baseY = i32(u.actY + wid.y * 16u) - 1;
+  let w = i32(u.tileW);
+  let h = i32(u.tileH);
+  let planeStride = u.tileW * u.tileH;
+
+  let py0 = lidx / 18u;
+  let px0 = lidx - py0 * 18u;
+  let sx0 = baseX + i32(px0);
+  let sy0 = baseY + i32(py0);
+  let inB0 = (sx0 >= 0 && sx0 < w && sy0 >= 0 && sy0 < h);
+  let gPix0 = select(0u, u32(sy0) * u.tileW + u32(sx0), inB0);
+
+  let hasPix1 = lidx < 68u;
+  let pix1 = lidx + 256u;
+  let py1 = pix1 / 18u;
+  let px1 = pix1 - py1 * 18u;
+  let sx1 = baseX + i32(px1);
+  let sy1 = baseY + i32(py1);
+  let inB1 = hasPix1 && (sx1 >= 0 && sx1 < w && sy1 >= 0 && sy1 < h);
+  let gPix1 = select(0u, u32(sy1) * u.tileW + u32(sx1), inB1);
+
+  let tx = lane & 7u;
+  let ty = lane >> 3u;
+  let gx0 = wid.x * 16u + tx * 2u;
+  let gy0 = wid.y * 16u + ty * 2u;
+  let inAct = (gx0 < u.actW && gy0 < u.actH);
+
+  let rOff0 = (ty * 2u) * 18u + tx * 2u;
+  let rA = select(select(rOff0 + 18u, rOff0 + 36u, wave == 2u), rOff0, wave == 0u);
+  let rB = select(select(rOff0 + 36u, rOff0 + 18u, wave == 2u), rOff0 + 54u, wave == 3u);
+  let isAdd = (wave == 1u);
+
+  let p3SubY = wave >> 1u;
+  let p3Ty = (wave & 1u) * 4u + (lane >> 4u);
+  let p3OxL = lane & 15u;
+  let p3OyL = p3Ty * 2u + p3SubY;
+  let p3SubX = p3OxL & 1u;
+  let p3CEnd = select(0u, 3u, p3SubX == 1u);
+  let p3Tile = p3Ty * 8u + (p3OxL >> 1u);
+  let p3Ox = wid.x * 16u + p3OxL;
+  let p3Oy = wid.y * 16u + p3OyL;
+  let p3InAct = (p3Ox < u.actW && p3Oy < u.actH);
+
+${accOutDecls.join("\n")}
+
+${passBlocks.join("\n")}
+
+  let sBaseX = i32(u.actX + wid.x * 16u) - ${srcPad};
+  let sBaseY = i32(u.actY + wid.y * 16u) - ${srcPad};
+  let maxX = w - 1;
+  let maxY = h - 1;
+  for (var idx = lidx; idx < SRC_TILE_AREA; idx += 256u) {
+    let sy = clamp(sBaseY + i32(idx / SRC_TILE_W), 0, maxY);
+    let sx = clamp(sBaseX + i32(idx - (idx / SRC_TILE_W) * SRC_TILE_W), 0, maxX);
+    srcTile[idx] = unpack4x8unorm(srcBuf[(u.srcY + u32(sy)) * u.fullW + (u.srcX + u32(sx))]);
+  }
+  workgroupBarrier();
+
+  if (!p3InAct) {
     return;
   }
 
