@@ -103,6 +103,10 @@ body {
   background: #1f8a5b;
 }
 
+.engine-dot.webgl2 {
+  background: #2b59c3;
+}
+
 .engine-dot.cpu {
   background: #c47a1c;
 }

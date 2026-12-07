@@ -34,7 +34,7 @@ self.onmessage = async (event) => {
       const rgba = new Uint8ClampedArray(msg.buffer);
       const out = await upscaler.upscaleRgba(rgba, msg.width, msg.height, {
         scale,
-        tileSize: msg.tileSize ?? 256,
+        tileSize: msg.tileSize,
         overlap: msg.overlap,
         onProgress: (progress) => {
           self.postMessage({ id: msg.id, type: "progress", progress });

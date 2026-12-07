@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 perennialtech contributors
 // SPDX-License-Identifier: MIT
 
-import { createWorkerUpscaler, detectWebGPUSupport } from "../src/index.js";
+import { createWorkerUpscaler, detectWebGL2Support, detectWebGPUSupport } from "../src/index.js";
 
 const MODELS_BASE = new URL("../models/", import.meta.url);
 
@@ -37,6 +37,7 @@ let lastUpCanvas = null;
 let split = 0.5;
 let renderSeq = 0;
 let webgpuSupport = { available: false, f16: false };
+let webgl2Support = { available: false, f16: false };
 
 function createSampleImageData(width = 400, height = 240) {
   const c = document.createElement("canvas");
@@ -212,7 +213,6 @@ async function renderStill() {
   const t0 = performance.now();
   const outRgba = await upscaler.upscaleRgba(currentSrcData.data, currentSrcData.width, currentSrcData.height, {
     scale,
-    tileSize: 256,
     onProgress: (p) => {
       if (seq === renderSeq) {
         progressFill.style.width = `${Math.round(p * 100)}%`;
@@ -259,7 +259,17 @@ async function rebuildUpscaler() {
     scaleSelect.value = "4";
   }
   const requested = backendSelect.value;
-  const useF16 = requested !== "cpu" && webgpuSupport.f16 && Boolean(entry.weights_f16);
+  const f16Capable =
+    requested === "webgpu"
+      ? webgpuSupport.f16
+      : requested === "webgl2"
+        ? webgl2Support.f16
+        : requested === "auto"
+          ? webgpuSupport.available
+            ? webgpuSupport.f16
+            : webgl2Support.f16
+          : false;
+  const useF16 = f16Capable && Boolean(entry.weights_f16);
   const targetPrecision = useF16 ? "f16" : "f32";
   const dlBytes = useF16 ? entry.weights_f16_bytes : entry.weights_bytes;
   statusText.textContent = `Loading ${entry.label} (${(dlBytes / 1024).toFixed(1)} KB, ${targetPrecision})...`;
@@ -276,9 +286,14 @@ async function rebuildUpscaler() {
     precision: targetPrecision,
   });
 
-  const isGpu = upscaler.backend === "webgpu";
-  engineDot.className = `engine-dot ${isGpu ? "webgpu" : "cpu"}`;
-  engineLabel.textContent = isGpu ? `WebGPU (${upscaler.precision})` : "CPU";
+  const backendClass = upscaler.backend === "webgpu" ? "webgpu" : upscaler.backend === "webgl2" ? "webgl2" : "cpu";
+  engineDot.className = `engine-dot ${backendClass}`;
+  engineLabel.textContent =
+    upscaler.backend === "webgpu"
+      ? `WebGPU (${upscaler.precision})`
+      : upscaler.backend === "webgl2"
+        ? `WebGL 2 (${upscaler.precision})`
+        : "CPU";
   statusText.textContent = `${entry.description}. Processing stays local in your browser.`;
 
   if (currentSrcData) {
@@ -308,13 +323,15 @@ async function init() {
     fetch(new URL("catalog.json", MODELS_BASE).href),
   ]);
   webgpuSupport = support;
+  webgl2Support = detectWebGL2Support();
+  const autoF16 = support.available ? support.f16 : webgl2Support.f16;
   const data = await res.json();
   catalog = data.models;
 
   for (const entry of catalog) {
     const opt = document.createElement("option");
     opt.value = entry.id;
-    const bytes = support.f16 && entry.weights_f16_bytes ? entry.weights_f16_bytes : entry.weights_bytes;
+    const bytes = autoF16 && entry.weights_f16_bytes ? entry.weights_f16_bytes : entry.weights_bytes;
     const kb = bytes < 10240 ? (bytes / 1024).toFixed(1) : Math.round(bytes / 1024);
     opt.textContent = `${entry.label} (${kb} KB)`;
     if (entry.id === "ArtCNN_C4F32_Clean") opt.selected = true;

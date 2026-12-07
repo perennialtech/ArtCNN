@@ -28,6 +28,12 @@ import {
   useWinogradF23,
 } from "../src/shaders.js";
 import { planTiles } from "../src/tiling.js";
+import {
+  buildWebGLConvDenseFrag,
+  buildWebGLConvIn3Frag,
+  buildWebGLD2SShuffleFrag,
+  buildWebGLPresentFrag,
+} from "../src/webgl.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(__dirname, "..");
@@ -158,6 +164,31 @@ test("WGSL shader builders emit valid f32/f16 shaders for scale 2/4 and bilinear
   assert.equal(useWinogradD2S({ cInV4: 8, scale: 4, useF16: true, maxWorkgroupStorageBytes: 32768 }), false);
   assert.match(buildBufferToTextureShader(), /textureStore/);
   assert.match(buildPresentShader(), /fn fsMain/);
+
+  // WebGL 2 GLSL ES 3.00 shader builders
+  const glIn = buildWebGLConvIn3Frag({ pCount: 4, activation: "prelu", hasPrelu: true });
+  const glDense = buildWebGLConvDenseFrag({ cInV4: 8, pCount: 6, activation: "prelu", hasPrelu: true, residualAdd: true });
+  const glD2SConv = buildWebGLConvDenseFrag({ cInV4: 8, pCount: 3, activation: "none", fuseInputSkip: true });
+  assert.match(glIn, /^#version 300 es/);
+  assert.match(glIn, /layout\(std140\) uniform WBlock/);
+  assert.match(glIn, /layout\(location = 3\) out vec4 out3;/);
+  assert.match(glDense, /uniform highp sampler2DArray uResTex;/);
+  assert.match(glDense, /layout\(location = 5\) out vec4 out5;/);
+  assert.match(glDense, /uW\[431\] \* v/);
+  assert.match(glD2SConv, /uniform highp sampler2DArray uSkipTex;/);
+  for (const scale of [2, 4]) {
+    for (const skipMode of ["bilinear", "catmull_rom"]) {
+      const glShuf = buildWebGLD2SShuffleFrag({ scale, inputSkip: true, skipMode });
+      assert.match(glShuf, /^#version 300 es/);
+      assert.match(glShuf, /floor\(outRgba \* 255\.0 \+ 0\.5\) \/ 255\.0/);
+      if (skipMode === "catmull_rom") {
+        assert.match(glShuf, /vec4 catmullRomW/);
+      } else {
+        assert.match(glShuf, /mix\(mix\(v00, v10, f\.x\)/);
+      }
+    }
+  }
+  assert.match(buildWebGLPresentFrag(), /1\.0 - gl_FragCoord\.y \/ uCanvasSize\.y/);
 });
 
 test("CpuUpscaler matches catalog models, overlap tiling is seam-free, and FP16 matches FP32", () => {

@@ -6,9 +6,11 @@
  */
 
 import { CpuUpscaler } from "./cpu.js";
+import { detectWebGL2Support, isWebGL2Available, WebGL2Upscaler } from "./webgl.js";
 import { WebGPUUpscaler } from "./webgpu.js";
 
 export { CpuUpscaler } from "./cpu.js";
+export { detectWebGL2Support, isWebGL2Available, WebGL2Upscaler } from "./webgl.js";
 export { WebGPUUpscaler } from "./webgpu.js";
 export { planTiles } from "./tiling.js";
 export {
@@ -71,8 +73,23 @@ export async function loadModel(manifestUrl, options = {}) {
 
   let requestedPrecision = options.precision || "auto";
   if (requestedPrecision === "auto") {
-    const support = await detectWebGPUSupport(options);
-    requestedPrecision = support.f16 && manifest.weights_f16_file ? "f16" : "f32";
+    const targetBackend = options.backend || "auto";
+    if (targetBackend === "cpu") {
+      requestedPrecision = "f32";
+    } else if (targetBackend === "webgl2") {
+      const glSupport = detectWebGL2Support(options);
+      requestedPrecision = glSupport.f16 && manifest.weights_f16_file ? "f16" : "f32";
+    } else {
+      const gpuSupport = await detectWebGPUSupport(options);
+      if (gpuSupport.available) {
+        requestedPrecision = gpuSupport.f16 && manifest.weights_f16_file ? "f16" : "f32";
+      } else if (targetBackend !== "webgpu") {
+        const glSupport = detectWebGL2Support(options);
+        requestedPrecision = glSupport.f16 && manifest.weights_f16_file ? "f16" : "f32";
+      } else {
+        requestedPrecision = "f32";
+      }
+    }
   }
 
   const useF16 = requestedPrecision === "f16" && Boolean(manifest.weights_f16_file);
@@ -96,12 +113,12 @@ export async function loadModel(manifestUrl, options = {}) {
 }
 
 /**
- * Create a browser upscaler using WebGPU when available (or falling back to CPU).
+ * Create a browser upscaler using WebGPU, WebGL 2, or CPU fallback.
  */
 export async function createUpscaler(options) {
   const backend = options.backend || "auto";
   const precision = options.precision || (backend === "cpu" ? "f32" : "auto");
-  const model = options.model || (await loadModel(options.modelUrl, { ...options, precision }));
+  const model = options.model || (await loadModel(options.modelUrl, { ...options, backend, precision }));
 
   if (backend === "cpu") {
     return new CpuUpscaler(model);
@@ -109,11 +126,21 @@ export async function createUpscaler(options) {
   if (backend === "webgpu") {
     return WebGPUUpscaler.create(model, options);
   }
+  if (backend === "webgl2") {
+    return WebGL2Upscaler.create(model, options);
+  }
   if (isWebGPUAvailable()) {
     try {
       return await WebGPUUpscaler.create(model, options);
     } catch {
-      return new CpuUpscaler(model);
+      // Fall through to WebGL 2 / CPU.
+    }
+  }
+  if (detectWebGL2Support(options).available) {
+    try {
+      return await WebGL2Upscaler.create(model, options);
+    } catch {
+      // Fall through to CPU.
     }
   }
   return new CpuUpscaler(model);
@@ -180,7 +207,7 @@ export async function createWorkerUpscaler(options) {
           width,
           height,
           scale: runOptions.scale,
-          tileSize: runOptions.tileSize ?? 256,
+          tileSize: runOptions.tileSize,
           overlap: runOptions.overlap,
         },
         [copy.buffer],

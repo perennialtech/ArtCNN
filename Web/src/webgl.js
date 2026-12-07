@@ -344,7 +344,23 @@ function createFeatureArrayTex(gl, internalFormat, width, height, layers) {
   return tex;
 }
 
+function cropRgba(rgba, width, sx, sy, sw, sh) {
+  const out = new Uint8Array(sw * sh * 4);
+  for (let y = 0; y < sh; y++) {
+    const srcOff = ((sy + y) * width + sx) * 4;
+    out.set(rgba.subarray(srcOff, srcOff + sw * 4), y * sw * 4);
+  }
+  return out;
+}
+
+let _webgl2SupportCache = null;
+
+export function isWebGL2Available() {
+  return typeof WebGL2RenderingContext !== "undefined";
+}
+
 export function detectWebGL2Support(options = {}) {
+  if (!options.forceRefresh && _webgl2SupportCache) return _webgl2SupportCache;
   try {
     const canvas =
       typeof OffscreenCanvas !== "undefined"
@@ -352,7 +368,10 @@ export function detectWebGL2Support(options = {}) {
         : typeof document !== "undefined"
           ? document.createElement("canvas")
           : null;
-    if (!canvas) return { available: false, f16: false, f32: false, maxDrawBuffers: 0 };
+    if (!canvas) {
+      _webgl2SupportCache = { available: false, f16: false, f32: false, maxDrawBuffers: 0 };
+      return _webgl2SupportCache;
+    }
     const gl = canvas.getContext("webgl2", {
       antialias: false,
       depth: false,
@@ -360,14 +379,19 @@ export function detectWebGL2Support(options = {}) {
       alpha: false,
       powerPreference: options.powerPreference || "high-performance",
     });
-    if (!gl) return { available: false, f16: false, f32: false, maxDrawBuffers: 0 };
+    if (!gl) {
+      _webgl2SupportCache = { available: false, f16: false, f32: false, maxDrawBuffers: 0 };
+      return _webgl2SupportCache;
+    }
     const extFloat = Boolean(gl.getExtension("EXT_color_buffer_float"));
     const extHalf = extFloat || Boolean(gl.getExtension("EXT_color_buffer_half_float"));
     const maxDrawBuffers = gl.getParameter(gl.MAX_DRAW_BUFFERS) || 4;
     gl.getExtension("WEBGL_lose_context")?.loseContext();
-    return { available: extFloat || extHalf, f16: extHalf, f32: extFloat, maxDrawBuffers };
+    _webgl2SupportCache = { available: extFloat || extHalf, f16: extHalf, f32: extFloat, maxDrawBuffers };
+    return _webgl2SupportCache;
   } catch {
-    return { available: false, f16: false, f32: false, maxDrawBuffers: 0 };
+    _webgl2SupportCache = { available: false, f16: false, f32: false, maxDrawBuffers: 0 };
+    return _webgl2SupportCache;
   }
 }
 
@@ -439,8 +463,10 @@ export class WebGL2Upscaler {
     const useF16Tex = (wantF16 && extHalf) || !extFloat;
     const featFormat = useF16Tex ? gl.RGBA16F : gl.RGBA32F;
     const precision = useF16Tex ? "f16" : "f32";
-    const maxMrt = Math.min(8, Math.max(1, gl.getParameter(gl.MAX_DRAW_BUFFERS) || 4));
-    const maxUboBytes = gl.getParameter(gl.MAX_UNIFORM_BLOCK_SIZE) || 16384;
+    const hwMaxMrt = Math.min(8, Math.max(1, gl.getParameter(gl.MAX_DRAW_BUFFERS) || 4));
+    const maxMrt = options.maxDrawBuffers ? Math.min(hwMaxMrt, Math.max(1, options.maxDrawBuffers)) : hwMaxMrt;
+    const hwMaxUbo = gl.getParameter(gl.MAX_UNIFORM_BLOCK_SIZE) || 16384;
+    const maxUboBytes = options.maxUniformBlockSize ? Math.min(hwMaxUbo, Math.max(16384, options.maxUniformBlockSize)) : hwMaxUbo;
 
     const { manifest, weights } = model;
     const modelScale = manifest.scale || 2;
@@ -836,10 +862,20 @@ export class WebGL2Upscaler {
     if (scale !== modelScale && !chained) {
       throw new Error(`Unsupported scale: ${scale} for ${modelScale}x model.`);
     }
-    const tileSize = options.tileSize ?? 512;
-    const overlap = options.overlap ?? Math.max(2, this.model.manifest.receptive_radius || 8);
     const outW = width * scale;
     const outH = height * scale;
+    const maxTex = this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) || 4096;
+    if (
+      width > maxTex ||
+      height > maxTex ||
+      outW > maxTex ||
+      outH > maxTex ||
+      (chained && (width * 2 > maxTex || height * 2 > maxTex))
+    ) {
+      return null;
+    }
+    const tileSize = options.tileSize ?? 512;
+    const overlap = options.overlap ?? Math.max(2, this.model.manifest.receptive_radius || 8);
     const tiles1 = planTiles(width, height, tileSize, overlap);
     const tiles2 = chained ? planTiles(width * 2, height * 2, tileSize, overlap) : null;
 
@@ -863,108 +899,133 @@ export class WebGL2Upscaler {
     return { chained, tiles1, tiles2, srcTex, midTarget, outTarget, outW, outH };
   }
 
-  upscaleRgba(rgba, width, height, options = {}) {
-    return this._enqueue(async () => {
-      const scale = options.scale ?? this._modelScale;
-      const srcBytes = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength);
-      const { chained, tiles1, tiles2, srcTex, midTarget, outTarget, outW, outH } = this._preparePass(
-        srcBytes,
-        width,
-        height,
-        scale,
-        options,
-      );
-      const gl = this.gl;
-
-      let finalTiles = tiles1;
-      let finalSrcTex = srcTex;
-      let finalSrcW = width;
-      let finalSrcH = height;
-      let progressOffset = 0;
-      let progressSpan = 1;
-
-      if (chained) {
-        this._runTiles(tiles1, srcTex, width, height, midTarget.fbo);
-        options.onProgress?.(0.25);
-        finalTiles = tiles2;
-        finalSrcTex = midTarget.tex;
-        finalSrcW = width * 2;
-        finalSrcH = height * 2;
-        progressOffset = 0.25;
-        progressSpan = 0.75;
+  async _upscale(srcBytes, width, height, scale, options = {}, progressOffset = 0, progressSpan = 1) {
+    const plan = this._preparePass(srcBytes, width, height, scale, options);
+    if (!plan) {
+      // Fallback for ultra-large images exceeding GL MAX_TEXTURE_SIZE.
+      const modelScale = this._modelScale;
+      if (modelScale === 2 && scale === 4) {
+        const mid = await this._upscale(srcBytes, width, height, 2, options, progressOffset, 0.25 * progressSpan);
+        return this._upscale(mid, width * 2, height * 2, 2, options, progressOffset + 0.25 * progressSpan, 0.75 * progressSpan);
       }
-
-      const strips = this._groupTileStrips(finalTiles, this._modelScale, outW);
-      const out = new Uint8ClampedArray(outW * outH * 4);
-
-      if (strips.length === 1 && out.byteLength <= 16 * 1024 * 1024) {
-        this._runTiles(strips[0].tiles, finalSrcTex, finalSrcW, finalSrcH, outTarget.fbo);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, outTarget.fbo);
-        gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
-        gl.readPixels(0, 0, outW, outH, gl.RGBA, gl.UNSIGNED_BYTE, out);
-        options.onProgress?.(1);
-        return out;
-      }
-
-      // Split large strips (>16 MiB, e.g. 4x outputs) into smaller PBO readback slices while computing once per strip.
-      const maxSliceBytes = 16 * 1024 * 1024;
-      const rowBytes = outW * 4;
-      const maxSliceRows = Math.max(1, Math.floor(maxSliceBytes / rowBytes));
-      const tasks = [];
-      for (const s of strips) {
-        for (let dy = 0; dy < s.h; dy += maxSliceRows) {
-          const h = Math.min(maxSliceRows, s.h - dy);
-          const y0 = s.y0 + dy;
-          tasks.push({
-            tiles: dy === 0 ? s.tiles : null,
-            y0,
-            h,
-            byteOff: y0 * rowBytes,
-            byteLen: h * rowBytes,
-          });
+      const tileSize = options.tileSize ?? 512;
+      const overlap = options.overlap ?? Math.max(2, this.model.manifest.receptive_radius || 8);
+      const tiles = planTiles(width, height, tileSize, overlap);
+      if (tiles.length === 1) throw new Error("Tile exceeds WebGL 2 MAX_TEXTURE_SIZE.");
+      const outW = width * modelScale;
+      const out = new Uint8ClampedArray(outW * height * modelScale * 4);
+      for (let i = 0; i < tiles.length; i++) {
+        if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        const t = tiles[i];
+        const crop = cropRgba(srcBytes, width, t.srcX, t.srcY, t.srcW, t.srcH);
+        const tileOut = await this._upscale(crop, t.srcW, t.srcH, modelScale, {
+          ...options,
+          tileSize: Math.max(t.srcW, t.srcH),
+          overlap: 0,
+          onProgress: undefined,
+        });
+        const tOutW = t.srcW * modelScale;
+        const rowBytes = t.validW * modelScale * 4;
+        for (let y = 0; y < t.validH * modelScale; y++) {
+          const srcOff = ((t.validY * modelScale + y) * tOutW + t.validX * modelScale) * 4;
+          out.set(tileOut.subarray(srcOff, srcOff + rowBytes), ((t.dstY * modelScale + y) * outW + t.dstX * modelScale) * 4);
         }
+        options.onProgress?.(progressOffset + ((i + 1) / tiles.length) * progressSpan);
       }
+      return out;
+    }
 
-      let maxTaskBytes = 0;
-      for (const t of tasks) if (t.byteLen > maxTaskBytes) maxTaskBytes = t.byteLen;
-      const ringSize = Math.min(tasks.length, 4);
-      const pbos = this._ensurePbos(ringSize, maxTaskBytes);
-      const inFlight = new Array(ringSize).fill(null);
+    const { chained, tiles1, tiles2, srcTex, midTarget, outTarget, outW, outH } = plan;
+    const gl = this.gl;
 
-      const kickTask = (idx, slotIdx) => {
-        const task = tasks[idx];
-        if (task.tiles) this._runTiles(task.tiles, finalSrcTex, finalSrcW, finalSrcH, outTarget.fbo);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, outTarget.fbo);
-        gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbos[slotIdx]);
-        gl.readPixels(0, task.y0, outW, task.h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    let finalTiles = tiles1;
+    let finalSrcTex = srcTex;
+    let finalSrcW = width;
+    let finalSrcH = height;
+    let pOff = progressOffset;
+    let pSpan = progressSpan;
+
+    if (chained) {
+      this._runTiles(tiles1, srcTex, width, height, midTarget.fbo);
+      options.onProgress?.(progressOffset + 0.25 * progressSpan);
+      finalTiles = tiles2;
+      finalSrcTex = midTarget.tex;
+      finalSrcW = width * 2;
+      finalSrcH = height * 2;
+      pOff = progressOffset + 0.25 * progressSpan;
+      pSpan = 0.75 * progressSpan;
+    }
+
+    const strips = this._groupTileStrips(finalTiles, this._modelScale, outW);
+    const out = new Uint8ClampedArray(outW * outH * 4);
+
+    if (strips.length === 1 && out.byteLength <= 16 * 1024 * 1024) {
+      this._runTiles(strips[0].tiles, finalSrcTex, finalSrcW, finalSrcH, outTarget.fbo);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, outTarget.fbo);
+      gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
+      gl.readPixels(0, 0, outW, outH, gl.RGBA, gl.UNSIGNED_BYTE, out);
+      options.onProgress?.(pOff + pSpan);
+      return out;
+    }
+
+    const maxSliceBytes = 16 * 1024 * 1024;
+    const rowBytes = outW * 4;
+    const maxSliceRows = Math.max(1, Math.floor(maxSliceBytes / rowBytes));
+    const tasks = [];
+    for (const s of strips) {
+      for (let dy = 0; dy < s.h; dy += maxSliceRows) {
+        const h = Math.min(maxSliceRows, s.h - dy);
+        const y0 = s.y0 + dy;
+        tasks.push({ tiles: dy === 0 ? s.tiles : null, y0, h, byteOff: y0 * rowBytes, byteLen: h * rowBytes });
+      }
+    }
+
+    let maxTaskBytes = 0;
+    for (const t of tasks) if (t.byteLen > maxTaskBytes) maxTaskBytes = t.byteLen;
+    const ringSize = Math.min(tasks.length, 4);
+    const pbos = this._ensurePbos(ringSize, maxTaskBytes);
+    const inFlight = new Array(ringSize).fill(null);
+
+    const kickTask = (idx, slotIdx) => {
+      const task = tasks[idx];
+      if (task.tiles) this._runTiles(task.tiles, finalSrcTex, finalSrcW, finalSrcH, outTarget.fbo);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, outTarget.fbo);
+      gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbos[slotIdx]);
+      gl.readPixels(0, task.y0, outW, task.h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.flush();
+      inFlight[slotIdx] = { task, pbo: pbos[slotIdx] };
+    };
+
+    try {
+      for (let i = 0; i < ringSize; i++) kickTask(i, i);
+      for (let i = 0; i < tasks.length; i++) {
+        if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        const slotIdx = i % ringSize;
+        const job = inFlight[slotIdx];
+        inFlight[slotIdx] = null;
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, job.pbo);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, out.subarray(job.task.byteOff, job.task.byteOff + job.task.byteLen));
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-        gl.flush();
-        inFlight[slotIdx] = { task, pbo: pbos[slotIdx] };
-      };
-
-      try {
-        for (let i = 0; i < ringSize; i++) kickTask(i, i);
-        for (let i = 0; i < tasks.length; i++) {
+        options.onProgress?.(pOff + ((i + 1) / tasks.length) * pSpan);
+        const nextIdx = i + ringSize;
+        if (nextIdx < tasks.length) {
           if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-          const slotIdx = i % ringSize;
-          const job = inFlight[slotIdx];
-          inFlight[slotIdx] = null;
-          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, job.pbo);
-          gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, out.subarray(job.task.byteOff, job.task.byteOff + job.task.byteLen));
-          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-          options.onProgress?.(progressOffset + ((i + 1) / tasks.length) * progressSpan);
-          const nextIdx = i + ringSize;
-          if (nextIdx < tasks.length) {
-            if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-            kickTask(nextIdx, slotIdx);
-          }
+          kickTask(nextIdx, slotIdx);
         }
-        return out;
-      } catch (err) {
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-        throw err;
       }
+      return out;
+    } catch (err) {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      throw err;
+    }
+  }
+
+  upscaleRgba(rgba, width, height, options = {}) {
+    return this._enqueue(() => {
+      const srcBytes = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength);
+      return this._upscale(srcBytes, width, height, options.scale ?? this._modelScale, options);
     });
   }
 
@@ -996,14 +1057,25 @@ export class WebGL2Upscaler {
       const split = options.split ?? 0;
       const srcData = sourceToImageData(source);
       const srcBytes = new Uint8Array(srcData.data.buffer, srcData.data.byteOffset, srcData.data.byteLength);
-      const { chained, tiles1, tiles2, srcTex, midTarget, outTarget, outW, outH } = this._preparePass(
-        srcBytes,
-        srcData.width,
-        srcData.height,
-        scale,
-        options,
-      );
+      const plan = this._preparePass(srcBytes, srcData.width, srcData.height, scale, options);
+      const outW = srcData.width * scale;
+      const outH = srcData.height * scale;
 
+      if (canvas.width !== outW || canvas.height !== outH) {
+        canvas.width = outW;
+        canvas.height = outH;
+      }
+
+      if (!plan) {
+        if (canvas === this.gl.canvas) {
+          throw new Error("Output dimensions exceed WebGL 2 MAX_TEXTURE_SIZE.");
+        }
+        const outRgba = await this._upscale(srcBytes, srcData.width, srcData.height, scale, options);
+        canvas.getContext("2d").putImageData(new ImageData(outRgba, outW, outH), 0, 0);
+        return { width: outW, height: outH };
+      }
+
+      const { chained, tiles1, tiles2, srcTex, midTarget, outTarget } = plan;
       if (chained) {
         this._runTiles(tiles1, srcTex, srcData.width, srcData.height, midTarget.fbo);
         this._runTiles(tiles2, midTarget.tex, srcData.width * 2, srcData.height * 2, outTarget.fbo);
@@ -1011,10 +1083,6 @@ export class WebGL2Upscaler {
         this._runTiles(tiles1, srcTex, srcData.width, srcData.height, outTarget.fbo);
       }
 
-      if (canvas.width !== outW || canvas.height !== outH) {
-        canvas.width = outW;
-        canvas.height = outH;
-      }
       this.presentOnly(canvas, split);
       options.onProgress?.(1);
       return { width: outW, height: outH };

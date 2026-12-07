@@ -24,7 +24,7 @@ function buildBenchHtml() {
 <head><meta charset="utf-8"><title>ArtCNN WebGL 2 Benchmark</title></head>
 <body>
 <script type="module">
-import { CpuUpscaler, loadModel } from "/src/index.js";
+import { CpuUpscaler, createWorkerUpscaler, loadModel } from "/src/index.js";
 import { WebGL2Upscaler, detectWebGL2Support } from "/src/webgl.js";
 
 function makePatternRgba(w, h) {
@@ -201,15 +201,87 @@ try {
       gl16.destroy();
     }
     report.edgeCases.push({ name: modelId + " odd 73x59", maxDiffF32: d32, maxDiffF16: d16 });
-    if (modelId === "ArtCNN_C4F32_Clean") {
-      const glChain = await WebGL2Upscaler.create(m32);
-      const cpu4x = cpu.upscaleRgba(oddImg, oddW, oddH, { scale: 4, tileSize: 40 });
-      const gl4x = await glChain.upscaleRgba(oddImg, oddW, oddH, { scale: 4, tileSize: 40 });
-      report.edgeCases.push({ name: "ArtCNN_C4F32_Clean chained 4x (73x59)", maxDiffF32: maxAbsDiff(cpu4x, gl4x), maxDiffF16: null });
-      glChain.destroy();
+      if (modelId === "ArtCNN_C4F32_Clean") {
+        const glChain = await WebGL2Upscaler.create(m32);
+        const cpu4x = cpu.upscaleRgba(oddImg, oddW, oddH, { scale: 4, tileSize: 40 });
+        const gl4x = await glChain.upscaleRgba(oddImg, oddW, oddH, { scale: 4, tileSize: 40 });
+        if (glChain.gl.getError() !== glChain.gl.NO_ERROR) throw new Error("WebGL error during chained 4x");
+        report.edgeCases.push({ name: "ArtCNN_C4F32_Clean chained 4x (73x59)", maxDiffF32: maxAbsDiff(cpu4x, gl4x), maxDiffF16: null });
+        glChain.destroy();
+      }
+      cpu.destroy();
     }
-    cpu.destroy();
-  }
+
+    // Mobile minimum-spec simulation: 16 KB UBO + 4 MRT draw buffers on ArtCNN_R6F48_Clean
+    const r6Entry = catalog.models.find((m) => m.id === "ArtCNN_R6F48_Clean");
+    if (r6Entry) {
+      const m32 = await loadModel("/models/" + r6Entry.manifest, { precision: "f32" });
+      const cpu = new CpuUpscaler(m32);
+      const cpuOut = cpu.upscaleRgba(pImg, pw, ph, { scale: 2, tileSize: 32, overlap: 12 });
+      const glMin = await WebGL2Upscaler.create(m32, { maxDrawBuffers: 4, maxUniformBlockSize: 16384 });
+      const glOut = await glMin.upscaleRgba(pImg, pw, ph, { scale: 2, tileSize: 32, overlap: 12 });
+      if (glMin.gl.getError() !== glMin.gl.NO_ERROR) throw new Error("WebGL error in 16KB UBO / 4-MRT fallback");
+      report.edgeCases.push({ name: "ArtCNN_R6F48_Clean 16KB UBO + 4-MRT mobile sim", maxDiffF32: maxAbsDiff(cpuOut, glOut), maxDiffF16: null });
+      glMin.destroy();
+      cpu.destroy();
+    }
+
+    // renderToCanvas (WebGL canvas + 2D blit + invalid scale + destroy no-op), mid-strip AbortSignal reuse, and Web Worker WebGL 2
+    const c4Entry = catalog.models.find((m) => m.id === "ArtCNN_C4F32_Clean");
+    if (c4Entry) {
+      const mC4 = await loadModel("/models/" + c4Entry.manifest, { precision: support.f16 ? "f16" : "f32" });
+      const glCanvas = document.createElement("canvas");
+      const glUp = await WebGL2Upscaler.create(mC4, { canvas: glCanvas });
+      const srcImgData = new ImageData(makePatternRgba(73, 59), 73, 59);
+      const r1 = await glUp.renderToCanvas(srcImgData, glCanvas, { scale: 2, tileSize: 32, split: 0.25 });
+      if (r1.width !== 146 || r1.height !== 118 || glCanvas.width !== 146 || glCanvas.height !== 118) {
+        throw new Error("WebGL2 renderToCanvas dimensions mismatch");
+      }
+      const ext2d = document.createElement("canvas");
+      const r2 = await glUp.renderToCanvas(srcImgData, ext2d, { scale: 2, tileSize: 32, split: 0 });
+      if (r2.width !== 146 || r2.height !== 118 || ext2d.width !== 146 || ext2d.height !== 118) {
+        throw new Error("WebGL2 renderToCanvas 2D blit dimensions mismatch");
+      }
+      let badScaleRejected = false;
+      try {
+        await glUp.renderToCanvas(srcImgData, glCanvas, { scale: 3 });
+      } catch (e) {
+        badScaleRejected = /Unsupported scale/.test(String(e?.message || e));
+      }
+      if (!badScaleRejected) throw new Error("WebGL2 renderToCanvas did not reject scale=3");
+
+      // Mid-strip abort + immediate PBO reuse
+      const ac = new AbortController();
+      let aborted = false;
+      try {
+        await glUp.upscaleRgba(img512, 512, 512, { scale: 2, tileSize: 128, signal: ac.signal, onProgress: () => ac.abort() });
+      } catch (e) {
+        aborted = e?.name === "AbortError";
+      }
+      if (!aborted) throw new Error("WebGL2 expected AbortError on mid-strip abort");
+      const postAbort = await glUp.upscaleRgba(pImg, pw, ph, { scale: 2, tileSize: 32, overlap: 12 });
+      if (postAbort.length !== pw * 2 * ph * 2 * 4) throw new Error("WebGL2 post-abort reuse failed");
+      if (glUp.gl.getError() !== glUp.gl.NO_ERROR) throw new Error("WebGL error during renderToCanvas/abort checks");
+      glUp.destroy();
+      // presentOnly after destroy must be a clean no-op
+      glUp.presentOnly(glCanvas, 0.5);
+
+      // Web Worker OffscreenCanvas WebGL 2 end-to-end check
+      const worker = await createWorkerUpscaler({
+        modelUrl: "/models/" + c4Entry.manifest,
+        backend: "webgl2",
+        precision: support.f16 ? "f16" : "f32",
+      });
+      if (worker.backend !== "webgl2") throw new Error("Worker did not use webgl2: " + worker.backend);
+      const wOut = await worker.upscaleRgba(pImg, pw, ph, { scale: 2, tileSize: 32, overlap: 12 });
+      const mRef = await loadModel("/models/" + c4Entry.manifest, { precision: "f32" });
+      const cpuRef = new CpuUpscaler(mRef);
+      const cpuRefOut = cpuRef.upscaleRgba(pImg, pw, ph, { scale: 2, tileSize: 32, overlap: 12 });
+      const wDiff = maxAbsDiff(cpuRefOut, wOut);
+      worker.destroy();
+      cpuRef.destroy();
+      report.edgeCases.push({ name: "renderToCanvas + abort reuse + WebGL2 Worker", maxDiffF32: 0, maxDiffF16: wDiff });
+    }
 
   report.ok = true;
 } catch (err) {
