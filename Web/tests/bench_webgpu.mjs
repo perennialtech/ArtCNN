@@ -136,7 +136,7 @@ function median(arr) {
   return s[Math.floor(s.length / 2)];
 }
 
-const report = { ok: false, adapter: null, parity: [], tileStitch: [], benchmarks: [], shippedParity: [], shippedBenchmarks: [], error: null };
+const report = { ok: false, adapter: null, parity: [], tileStitch: [], edgeCases: [], benchmarks: [], shippedParity: [], shippedBenchmarks: [], error: null };
 
 try {
   if (!navigator.gpu) throw new Error("navigator.gpu is unavailable");
@@ -144,6 +144,7 @@ try {
   if (!adapter) throw new Error("No WebGPU adapter available");
 
   const hasF16 = adapter.features.has("shader-f16");
+  const hasSubgroups = adapter.features.has("subgroups");
   report.adapter = {
     vendor: adapter.info?.vendor ?? "",
     architecture: adapter.info?.architecture ?? "",
@@ -151,22 +152,29 @@ try {
     description: adapter.info?.description ?? "",
     isFallbackAdapter: Boolean(adapter.isFallbackAdapter),
     shaderF16: hasF16,
+    subgroups: hasSubgroups,
+    subgroupMaxSize: adapter.info?.subgroupMaxSize ?? null,
     maxTextureDimension2D: adapter.limits.maxTextureDimension2D,
   };
 
+  const reqFeatures = [];
+  if (hasF16) reqFeatures.push("shader-f16");
+  if (hasSubgroups) reqFeatures.push("subgroups");
   const deviceDesc = {};
-  if (hasF16) deviceDesc.requiredFeatures = ["shader-f16"];
+  if (reqFeatures.length) deviceDesc.requiredFeatures = reqFeatures;
   if (adapter.limits?.maxComputeWorkgroupStorageSize > 16384) {
     deviceDesc.requiredLimits = {
       maxComputeWorkgroupStorageSize: Math.min(adapter.limits.maxComputeWorkgroupStorageSize, 32768),
     };
   }
   const device = await adapter.requestDevice(Object.keys(deviceDesc).length ? deviceDesc : undefined);
+  const uncapturedErrors = [];
+  device.addEventListener("uncapturederror", (e) => uncapturedErrors.push(e.error?.message || String(e.error)));
 
-  // 1. CPU vs WebGPU parity on 64x48 (tiled with tileSize=32, overlap=12) for all 4 C3F8 variants
+  // 1. CPU vs WebGPU parity on 64x48 (tiled with tileSize=32, overlap=12) for C3F8 variants + C4F32 2x Catmull-Rom (Winograd D2S)
   const pw = 64, ph = 48;
   const pImg = makePatternRgba(pw, ph);
-  for (const spec of MODELS.slice(0, 4)) {
+  for (const spec of [...MODELS.slice(0, 4), MODELS[5]]) {
     const modelF32 = await loadModel("/bundles/" + spec.id + ".json", { precision: "f32" });
     const cpu = new CpuUpscaler(modelF32);
     const gpuF32 = await WebGPUUpscaler.create(modelF32, { device });
@@ -264,6 +272,22 @@ try {
       }
       report.shippedParity.push({ id: entry.id, scale, skipMode: entry.skip_mode, maxDiffF32: diffF32, maxDiffF16: diffF16 });
 
+      if (entry.id === "ArtCNN_R6F48_Clean") {
+        const prec = hasF16 ? "f16" : "f32";
+        const model = await loadModel(modelUrl, { precision: prec });
+        const gpu = await WebGPUUpscaler.create(model, { device });
+        const full = await gpu.upscaleRgba(img512, 512, 512, { scale, tileSize: 512 });
+        const stitched = await gpu.upscaleRgba(img512, 512, 512, { scale, tileSize: 256 });
+        report.tileStitch.push({ id: entry.id, precision: prec, maxDiff: maxAbsDiff(full, stitched) });
+
+        // Odd tileSize=31 vs full-frame 96x80 exercises parX=1/parY=1 across both dense & D2S Winograd
+        const oddTileImg = makePatternRgba(96, 80);
+        const full96 = await gpu.upscaleRgba(oddTileImg, 96, 80, { scale, tileSize: 128 });
+        const oddTiled96 = await gpu.upscaleRgba(oddTileImg, 96, 80, { scale, tileSize: 31 });
+        report.tileStitch.push({ id: entry.id + " (tileSize=31)", precision: prec, maxDiff: maxAbsDiff(full96, oddTiled96) });
+        gpu.destroy();
+      }
+
       for (const prec of precisions) {
         const model = await loadModel(modelUrl, { precision: prec });
         const gpu = await WebGPUUpscaler.create(model, { device });
@@ -295,8 +319,115 @@ try {
         gpu.destroy();
       }
     }
+
+    // 5. Edge-case parity: odd non-aligned dimensions (73x59, tiled), chained 4x, and no-subgroups fallback
+    const oddW = 73, oddH = 59;
+    const oddImg = makePatternRgba(oddW, oddH);
+    for (const modelId of ["ArtCNN_C4F32_Clean", "ArtCNN_R6F48_Clean", "ArtCNN_C4F32_Clean_4x"]) {
+      const entry = catalog.models.find((m) => m.id === modelId);
+      if (!entry) continue;
+      const modelUrl = "/models/" + entry.manifest;
+      const scale = entry.scale || 2;
+      const m32 = await loadModel(modelUrl, { precision: "f32" });
+      const cpu = new CpuUpscaler(m32);
+      const gpu32 = await WebGPUUpscaler.create(m32, { device });
+      const cpuOut = cpu.upscaleRgba(oddImg, oddW, oddH, { scale, tileSize: 32 });
+      const gpuOut = await gpu32.upscaleRgba(oddImg, oddW, oddH, { scale, tileSize: 32 });
+      const d32 = maxAbsDiff(cpuOut, gpuOut);
+      gpu32.destroy();
+      let d16 = null;
+      if (hasF16) {
+        const m16 = await loadModel(modelUrl, { precision: "f16" });
+        const gpu16 = await WebGPUUpscaler.create(m16, { device });
+        const gpuOut16 = await gpu16.upscaleRgba(oddImg, oddW, oddH, { scale, tileSize: 32 });
+        d16 = maxAbsDiff(cpuOut, gpuOut16);
+        gpu16.destroy();
+      }
+      report.edgeCases.push({ name: modelId + " odd 73x59", maxDiffF32: d32, maxDiffF16: d16 });
+
+      if (modelId === "ArtCNN_C4F32_Clean") {
+        // Chained 4x on 2x model (exercises on-GPU midBuf + Pass-2 strip pipelining)
+        const gpuChain = await WebGPUUpscaler.create(m32, { device });
+        const cpu4x = cpu.upscaleRgba(oddImg, oddW, oddH, { scale: 4, tileSize: 40 });
+        const gpu4x = await gpuChain.upscaleRgba(oddImg, oddW, oddH, { scale: 4, tileSize: 40 });
+        report.edgeCases.push({ name: "ArtCNN_C4F32_Clean chained 4x (73x59)", maxDiffF32: maxAbsDiff(cpu4x, gpu4x), maxDiffF16: null });
+        gpuChain.destroy();
+      }
+      cpu.destroy();
+    }
+
+    // No-subgroups fallback parity check (fresh adapter, device requested without "subgroups" feature)
+    const noSubAdapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+    const noSubDesc = {};
+    if (hasF16 && noSubAdapter?.features.has("shader-f16")) noSubDesc.requiredFeatures = ["shader-f16"];
+    const noSubDevice = await noSubAdapter.requestDevice(Object.keys(noSubDesc).length ? noSubDesc : undefined);
+    const r6Entry = catalog.models.find((m) => m.id === "ArtCNN_R6F48_Clean");
+    if (r6Entry) {
+      const m32 = await loadModel("/models/" + r6Entry.manifest, { precision: "f32" });
+      const cpu = new CpuUpscaler(m32);
+      const gpuNoSub32 = await WebGPUUpscaler.create(m32, { device: noSubDevice });
+      const cpuOut = cpu.upscaleRgba(pImg, pw, ph, { scale: 2, tileSize: 32, overlap: 12 });
+      const gpuOut = await gpuNoSub32.upscaleRgba(pImg, pw, ph, { scale: 2, tileSize: 32, overlap: 12 });
+      const d32 = maxAbsDiff(cpuOut, gpuOut);
+      gpuNoSub32.destroy();
+      let d16 = null;
+      if (hasF16) {
+        const m16 = await loadModel("/models/" + r6Entry.manifest, { precision: "f16" });
+        const gpuNoSub16 = await WebGPUUpscaler.create(m16, { device: noSubDevice });
+        const gpuOut16 = await gpuNoSub16.upscaleRgba(pImg, pw, ph, { scale: 2, tileSize: 32, overlap: 12 });
+        d16 = maxAbsDiff(cpuOut, gpuOut16);
+        gpuNoSub16.destroy();
+      }
+      cpu.destroy();
+      report.edgeCases.push({ name: "ArtCNN_R6F48_Clean no-subgroups 16KB fallback", maxDiffF32: d32, maxDiffF16: d16 });
+    }
+    noSubDevice.destroy();
+
+    // Zero-readback renderToCanvas runtime check (both 256B-aligned copyBufferToTexture and compute copy paths + invalid scale guard)
+    const c4Entry = catalog.models.find((m) => m.id === "ArtCNN_C4F32_Clean");
+    if (c4Entry) {
+      const mCanvas = await loadModel("/models/" + c4Entry.manifest, { precision: hasF16 ? "f16" : "f32" });
+      const gpuCanvas = await WebGPUUpscaler.create(mCanvas, { device });
+      const canvas = document.createElement("canvas");
+      const alignedSrc = new ImageData(makePatternRgba(64, 48), 64, 48);
+      const rAligned = await gpuCanvas.renderToCanvas(alignedSrc, canvas, { scale: 2, tileSize: 32, split: 0.25 });
+      if (rAligned.width !== 128 || rAligned.height !== 96 || canvas.width !== 128 || canvas.height !== 96) {
+        throw new Error("renderToCanvas aligned dimensions mismatch");
+      }
+      const unalignedSrc = new ImageData(makePatternRgba(73, 59), 73, 59);
+      const rUnaligned = await gpuCanvas.renderToCanvas(unalignedSrc, canvas, { scale: 2, tileSize: 32, split: 0 });
+      if (rUnaligned.width !== 146 || rUnaligned.height !== 118 || canvas.width !== 146 || canvas.height !== 118) {
+        throw new Error("renderToCanvas unaligned dimensions mismatch");
+      }
+      let rejectedBadScale = false;
+      try {
+        await gpuCanvas.renderToCanvas(alignedSrc, canvas, { scale: 3 });
+      } catch (e) {
+        rejectedBadScale = /Unsupported scale/.test(String(e?.message || e));
+      }
+      if (!rejectedBadScale) {
+        throw new Error("renderToCanvas failed to reject unsupported scale=3");
+      }
+      // Mid-strip abort + immediate ring-buffer reuse check
+      const ac = new AbortController();
+      let aborted = false;
+      try {
+        await gpuCanvas.upscaleRgba(img512, 512, 512, { scale: 2, tileSize: 128, signal: ac.signal, onProgress: () => ac.abort() });
+      } catch (e) {
+        aborted = e?.name === "AbortError";
+      }
+      if (!aborted) throw new Error("Expected AbortError on mid-strip abort");
+      const afterAbort = await gpuCanvas.upscaleRgba(pImg, pw, ph, { scale: 2, tileSize: 32, overlap: 12 });
+      if (afterAbort.length !== pw * 2 * ph * 2 * 4) throw new Error("Post-abort reuse returned wrong size");
+      gpuCanvas.destroy();
+      report.edgeCases.push({ name: "renderToCanvas + mid-strip abort reuse", maxDiffF32: 0, maxDiffF16: 0 });
+    }
   }
 
+  await device.queue.onSubmittedWorkDone();
+  if (uncapturedErrors.length) {
+    throw new Error("WebGPU uncaptured errors: " + uncapturedErrors.join("; "));
+  }
   device.destroy();
   report.ok = true;
 } catch (err) {
@@ -464,6 +595,19 @@ export async function runBenchmark() {
         console.log(
           `  ${b.id.padEnd(24)} ${b.precision.padEnd(5)}  ${String(b.ms512).padStart(10)} ms  ${String(b.ms1024).padStart(12)} ms`,
         );
+      }
+    }
+
+    if (report.edgeCases?.length) {
+      console.log("\nEdge-Case Parity (odd dimensions, chained 4x, no-subgroups 16KB fallback):");
+      for (const e of report.edgeCases) {
+        console.log(`  ${e.name.padEnd(46)} f32_max_lsb=${e.maxDiffF32}  f16_max_lsb=${e.maxDiffF16}`);
+        if (e.maxDiffF32 > 1) {
+          throw new Error(`Edge-case f32 parity failed for ${e.name}: maxDiff=${e.maxDiffF32} > 1`);
+        }
+        if (e.maxDiffF16 !== null && e.maxDiffF16 > 2) {
+          throw new Error(`Edge-case f16 parity failed for ${e.name}: maxDiff=${e.maxDiffF16} > 2`);
+        }
       }
     }
 

@@ -15,9 +15,9 @@ Evaluated on the sealed 121-image v2 artist-disjoint lossless PNG holdout (`trai
 | Bilinear | — | — | — | — | 31.273 dB | 0.94392 | 0.10578 | 0.10984 | 31.491 dB | 0.10830 |
 | Bicubic | — | — | — | — | 32.520 dB | 0.95292 | 0.08984 | 0.08813 | 32.746 dB | 0.08628 |
 | Lanczos4 | — | — | — | — | 32.522 dB | 0.94911 | 0.09712 | 0.08527 | 32.754 dB | 0.08329 |
-| [C3F8 Clean](Web/models/ArtCNN_C3F8_Clean.json) | Catmull-Rom | 6.7 KB | 3,384 | 16.3 ms | 35.085 dB | 0.96445 | 0.03034 | 0.03764 | 35.169 dB | 0.03670 |
-| [C4F32 Clean](Web/models/ArtCNN_C4F32_Clean.json) | Bilinear | 98.8 KB | 50,400 | 23.4 ms | 36.332 dB | 0.96915 | 0.02369 | 0.02884 | 36.276 dB | 0.02851 |
-| [R6F48 Clean](Web/models/ArtCNN_R6F48_Clean.json) | Bilinear | 540.5 KB | 276,048 | 67.0 ms | 37.198 dB | 0.97162 | 0.01872 | 0.02215 | 37.059 dB | 0.02208 |
+| [C3F8 Clean](Web/models/ArtCNN_C3F8_Clean.json) | Catmull-Rom | 6.7 KB | 3,384 | 8.5 ms | 35.085 dB | 0.96445 | 0.03034 | 0.03764 | 35.169 dB | 0.03670 |
+| [C4F32 Clean](Web/models/ArtCNN_C4F32_Clean.json) | Bilinear | 98.8 KB | 50,400 | 9.3 ms | 36.332 dB | 0.96915 | 0.02369 | 0.02884 | 36.276 dB | 0.02851 |
+| [R6F48 Clean](Web/models/ArtCNN_R6F48_Clean.json) | Bilinear | 540.5 KB | 276,048 | 22.7 ms | 37.198 dB | 0.97162 | 0.01872 | 0.02215 | 37.059 dB | 0.02208 |
 
 Paired cluster-bootstrap gains over the previous v2 clean-still checkpoints (all two-sided `p <= 0.004`, 120 artist clusters on v2 / 210 on v3):
 
@@ -35,10 +35,10 @@ Evaluated on the same v2 (121-image) and v3 (210-image) sealed holdouts across c
 | Bicubic | — | — | — | — | 26.544 dB | 0.86754 | 0.30265 | 0.21894 | 26.734 dB | 0.21674 |
 | Lanczos4 | — | — | — | — | 26.414 dB | 0.85644 | 0.30905 | 0.22235 | 26.604 dB | 0.22006 |
 | C3F8 Clean (chained 2×→2×) | Catmull-Rom | 6.7 KB | 16,920 | — | 27.600 dB | 0.88866 | 0.15602 | 0.16119 | 27.712 dB | 0.15859 |
-| [C3F8 Clean 4x](Web/models/ArtCNN_C3F8_Clean_4x.json) | Catmull-Rom | 11.8 KB | 5,976 | 51.3 ms | 27.778 dB | 0.89075 | 0.14850 | 0.15395 | 27.898 dB | 0.15152 |
+| [C3F8 Clean 4x](Web/models/ArtCNN_C3F8_Clean_4x.json) | Catmull-Rom | 11.8 KB | 5,976 | 15.7 ms | 27.778 dB | 0.89075 | 0.14850 | 0.15395 | 27.898 dB | 0.15152 |
 | C4F32 Clean (chained 2×→2×) | Bilinear | 98.8 KB | 252,000 | — | 28.252 dB | 0.89945 | 0.12712 | 0.13513 | 28.317 dB | 0.13345 |
 | R6F48 Clean (chained 2×→2×) | Bilinear | 540.5 KB | 1,380,240 | — | 28.508 dB | 0.90367 | 0.11996 | 0.12620 | 28.551 dB | 0.12404 |
-| [C4F32 Clean 4x](Web/models/ArtCNN_C4F32_Clean_4x.json) | Bilinear | 119.2 KB | 60,768 | 59.2 ms | 28.931 dB | 0.90705 | 0.10627 | 0.10342 | 28.969 dB | 0.10354 |
+| [C4F32 Clean 4x](Web/models/ArtCNN_C4F32_Clean_4x.json) | Bilinear | 119.2 KB | 60,768 | 17.3 ms | 28.931 dB | 0.90705 | 0.10627 | 0.10342 | 28.969 dB | 0.10354 |
 
 Native single-pass 4× strictly dominates chained 2×→2× on both quality and compute (`p = 0.0005` on all metrics): **C3F8 Clean 4x** uses 2.8× fewer MACs than chained C3F8 while gaining `+0.178 dB` PSNR (95% CI `[+0.146, +0.207]`) and `-0.00724` DISTS on v2 (`+0.186 dB` on v3), and **C4F32 Clean 4x** uses 4.1× fewer MACs than chained C4F32 while gaining `+0.680 dB` PSNR (95% CI `[+0.603, +0.760]`) and `-0.03171` DISTS on v2 (`+0.651 dB` on v3), also outperforming chained R6F48 at 22.7× lower compute.
 
