@@ -8,13 +8,16 @@
  * per-layer shrinking active halos, and single-submit batched on-GPU tile stitching.
  */
 
+import { float16ToFloat32 } from "./color.js";
 import {
-  WG_X,
-  WG_Y,
   buildConvDenseShader,
   buildConvIn3Shader,
+  buildConvWinogradF23Shader,
   buildFinalD2SRgbOutShader,
   buildPresentShader,
+  d2sDispatchConfig,
+  denseDispatchConfig,
+  in3DispatchConfig,
 } from "./shaders.js";
 import { planTiles } from "./tiling.js";
 
@@ -78,6 +81,102 @@ function packLayerParams(slice, preluSlopes, useF16) {
     out.set(preluSlopes);
   }
   return combined;
+}
+
+/**
+ * Transform packed dense 3x3 conv weights into Winograd F(2x2, 3x3) frequency-major layout:
+ *   [0 .. cOutV4): biases (vec4)
+ *   [cOutV4 .. cOutV4 + 16 * cInV4 * cOutV4 * 4): U[freq][z][p][col0..3] (mat4x4)
+ *   [end .. end + cOutV4): optional PReLU slopes (vec4)
+ */
+function packWinogradF23Params(slice, cInV4, cOutV4, preluSlopes, useF16) {
+  let src;
+  if (useF16) {
+    const u16 = new Uint16Array(slice.buffer, slice.byteOffset, slice.byteLength / 2);
+    src = float16ToFloat32(u16);
+  } else {
+    src = new Float32Array(slice.buffer, slice.byteOffset, slice.byteLength / 4);
+  }
+
+  const biasFloats = cOutV4 * 4;
+  const uFloats = 16 * cInV4 * cOutV4 * 16;
+  const slopeFloats = preluSlopes ? biasFloats : 0;
+  const totalFloats = biasFloats + uFloats + slopeFloats;
+  const f32Out = new Float32Array(totalFloats);
+
+  // Copy biases
+  f32Out.set(src.subarray(0, biasFloats), 0);
+
+  // Transform each (p, z, ci, co) 3x3 filter g -> U = G * g * G^T
+  // Source layout: biasFloats + (((p * cInV4 + z) * 9 + ky * 3 + kx) * 16 + ci * 4 + co)
+  // Dest layout:   biasFloats + (((freq * cInV4 + z) * cOutV4 + p) * 16 + ci * 4 + co)
+  const strideFreq = cInV4 * cOutV4 * 16;
+  for (let p = 0; p < cOutV4; p++) {
+    for (let z = 0; z < cInV4; z++) {
+      const srcBase = biasFloats + (p * cInV4 + z) * 144;
+      const dstZP = biasFloats + (z * cOutV4 + p) * 16;
+      for (let lane = 0; lane < 16; lane++) {
+        const g00 = src[srcBase + 0 * 16 + lane];
+        const g01 = src[srcBase + 1 * 16 + lane];
+        const g02 = src[srcBase + 2 * 16 + lane];
+        const g10 = src[srcBase + 3 * 16 + lane];
+        const g11 = src[srcBase + 4 * 16 + lane];
+        const g12 = src[srcBase + 5 * 16 + lane];
+        const g20 = src[srcBase + 6 * 16 + lane];
+        const g21 = src[srcBase + 7 * 16 + lane];
+        const g22 = src[srcBase + 8 * 16 + lane];
+
+        // T = G * g (4x3)
+        const t00 = g00;
+        const t01 = g01;
+        const t02 = g02;
+        const t10 = 0.5 * (g00 + g10 + g20);
+        const t11 = 0.5 * (g01 + g11 + g21);
+        const t12 = 0.5 * (g02 + g12 + g22);
+        const t20 = 0.5 * (g00 - g10 + g20);
+        const t21 = 0.5 * (g01 - g11 + g21);
+        const t22 = 0.5 * (g02 - g12 + g22);
+        const t30 = g20;
+        const t31 = g21;
+        const t32 = g22;
+
+        // U = T * G^T (4x4)
+        const d = dstZP + lane;
+        f32Out[d + 0 * strideFreq] = t00;
+        f32Out[d + 1 * strideFreq] = 0.5 * (t00 + t01 + t02);
+        f32Out[d + 2 * strideFreq] = 0.5 * (t00 - t01 + t02);
+        f32Out[d + 3 * strideFreq] = t02;
+
+        f32Out[d + 4 * strideFreq] = t10;
+        f32Out[d + 5 * strideFreq] = 0.5 * (t10 + t11 + t12);
+        f32Out[d + 6 * strideFreq] = 0.5 * (t10 - t11 + t12);
+        f32Out[d + 7 * strideFreq] = t12;
+
+        f32Out[d + 8 * strideFreq] = t20;
+        f32Out[d + 9 * strideFreq] = 0.5 * (t20 + t21 + t22);
+        f32Out[d + 10 * strideFreq] = 0.5 * (t20 - t21 + t22);
+        f32Out[d + 11 * strideFreq] = t22;
+
+        f32Out[d + 12 * strideFreq] = t30;
+        f32Out[d + 13 * strideFreq] = 0.5 * (t30 + t31 + t32);
+        f32Out[d + 14 * strideFreq] = 0.5 * (t30 - t31 + t32);
+        f32Out[d + 15 * strideFreq] = t32;
+      }
+    }
+  }
+
+  if (preluSlopes) {
+    f32Out.set(preluSlopes, biasFloats + uFloats);
+  }
+
+  if (!useF16) {
+    return new Uint8Array(f32Out.buffer);
+  }
+  const u16Out = new Uint16Array(totalFloats);
+  for (let i = 0; i < totalFloats; i++) {
+    u16Out[i] = float32ToFloat16Bits(f32Out[i]);
+  }
+  return new Uint8Array(u16Out.buffer);
 }
 
 function cropRgba(rgba, width, sx, sy, sw, sh) {
@@ -239,26 +338,23 @@ export class WebGPUUpscaler {
     const weightBuffers = [];
     const pipelineCache = new Map();
     const pipelinePromises = [];
+    const layerDispatches = [];
 
     for (const layer of manifest.layers) {
       const offset = wantF16 ? layer.byte_offset_f16 : layer.byte_offset;
       const length = wantF16 ? layer.byte_length_f16 : layer.byte_length;
       const slice = rawBytes.subarray(offset, offset + length);
       const hasPrelu = layer.activation === "prelu" && Boolean(layer.prelu_slopes);
-      const packed = packLayerParams(slice, hasPrelu ? layer.prelu_slopes : null, wantF16);
-      const buf = device.createBuffer({
-        size: packed.byteLength,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
-      device.queue.writeBuffer(buf, 0, packed);
-      weightBuffers.push(buf);
-
       const fuseMixSkip = layer.role === "mix_global";
       let cacheKey;
       let buildCode;
       let pipelineLayout;
+      let dispatchCfg;
+      let packed;
       if (layer.role === "entry") {
         pipelineLayout = pLayouts.conv4;
+        dispatchCfg = in3DispatchConfig();
+        packed = packLayerParams(slice, hasPrelu ? layer.prelu_slopes : null, wantF16);
         cacheKey = `in3:${layer.c_out}:${layer.activation}:${hasPrelu}:${manifest.leaky_slope}:${wantF16}`;
         buildCode = () =>
           buildConvIn3Shader({
@@ -270,6 +366,8 @@ export class WebGPUUpscaler {
           });
       } else if (layer.role === "features_d2s") {
         pipelineLayout = hasMixGlobal ? pLayouts.d2s5 : pLayouts.d2s6;
+        dispatchCfg = d2sDispatchConfig({ scale: modelScale, useF16: wantF16 });
+        packed = packLayerParams(slice, null, wantF16);
         cacheKey = `d2s:${layer.c_in}:${modelScale}:${manifest.input_skip}:${skipMode}:${!hasMixGlobal}:${wantF16}`;
         buildCode = () =>
           buildFinalD2SRgbOutShader({
@@ -281,21 +379,48 @@ export class WebGPUUpscaler {
             useF16: wantF16,
           });
       } else {
+        const cInV4 = layer.c_in / 4;
+        const cOutV4 = layer.c_out / 4;
         const resAdd = Boolean(layer.residual_add) || fuseMixSkip;
         pipelineLayout = resAdd ? pLayouts.conv5 : pLayouts.conv4;
-        cacheKey = `dense:${layer.c_in}:${layer.c_out}:${layer.activation}:${hasPrelu}:${manifest.leaky_slope}:${resAdd}:${wantF16}`;
-        buildCode = () =>
-          buildConvDenseShader({
-            cInV4: layer.c_in / 4,
-            cOutV4: layer.c_out / 4,
-            activation: layer.activation,
-            leakySlope: manifest.leaky_slope,
-            preluSlopes: hasPrelu ? layer.prelu_slopes : null,
-            residualAdd: resAdd,
-            useF16: wantF16,
-          });
+        dispatchCfg = denseDispatchConfig({ cInV4, cOutV4, useF16: wantF16 });
+        if (dispatchCfg.winograd) {
+          packed = packWinogradF23Params(slice, cInV4, cOutV4, hasPrelu ? layer.prelu_slopes : null, wantF16);
+          cacheKey = `wino23:${layer.c_in}:${layer.c_out}:${layer.activation}:${hasPrelu}:${manifest.leaky_slope}:${resAdd}:${wantF16}`;
+          buildCode = () =>
+            buildConvWinogradF23Shader({
+              cInV4,
+              cOutV4,
+              activation: layer.activation,
+              leakySlope: manifest.leaky_slope,
+              preluSlopes: hasPrelu ? layer.prelu_slopes : null,
+              residualAdd: resAdd,
+              useF16: wantF16,
+            });
+        } else {
+          packed = packLayerParams(slice, hasPrelu ? layer.prelu_slopes : null, wantF16);
+          cacheKey = `dense:${layer.c_in}:${layer.c_out}:${layer.activation}:${hasPrelu}:${manifest.leaky_slope}:${resAdd}:${wantF16}`;
+          buildCode = () =>
+            buildConvDenseShader({
+              cInV4,
+              cOutV4,
+              activation: layer.activation,
+              leakySlope: manifest.leaky_slope,
+              preluSlopes: hasPrelu ? layer.prelu_slopes : null,
+              residualAdd: resAdd,
+              useF16: wantF16,
+            });
+        }
       }
 
+      const buf = device.createBuffer({
+        size: packed.byteLength,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(buf, 0, packed);
+      weightBuffers.push(buf);
+
+      layerDispatches.push(dispatchCfg);
       let pPromise = pipelineCache.get(cacheKey);
       if (!pPromise) {
         const module = device.createShaderModule({ code: buildCode() });
@@ -309,7 +434,15 @@ export class WebGPUUpscaler {
     }
 
     const layerPipelines = await Promise.all(pipelinePromises);
-    return new WebGPUUpscaler(device, model, { layers: layerPipelines }, weightBuffers, layouts, hasMixGlobal, wantF16);
+    return new WebGPUUpscaler(
+      device,
+      model,
+      { layers: layerPipelines, dispatches: layerDispatches },
+      weightBuffers,
+      layouts,
+      hasMixGlobal,
+      wantF16,
+    );
   }
 
   _ensureUniformBuffer(neededSlots) {
@@ -546,6 +679,7 @@ export class WebGPUUpscaler {
 
   _encodePassCompute(pass, tiles, srcBuf, outBuf, slotBase) {
     const layers = this._pipelines.layers;
+    const dispatches = this._pipelines.dispatches;
     const numLayers = layers.length;
     const align = this._uniformAlign;
     const entryBg = this._getEntryBindGroup(srcBuf);
@@ -562,14 +696,15 @@ export class WebGPUUpscaler {
         const actY = Math.max(0, t.validY - rem);
         const actW = Math.min(t.srcW, t.validX + t.validW + rem) - actX;
         const actH = Math.min(t.srcH, t.validY + t.validH + rem) - actY;
-        const gx = Math.ceil(actW / WG_X);
-        const gy = Math.ceil(actH / WG_Y);
+        const d = dispatches[l];
+        const gx = Math.ceil(actW / d.outTileX);
+        const gy = Math.ceil(actH / d.outTileY);
         dynOffset[0] = slot * align;
 
         const bg = l === 0 ? entryBg : l === numLayers - 1 ? d2sBg : midBgs[l];
         pass.setPipeline(layers[l]);
         pass.setBindGroup(0, bg, dynOffset);
-        pass.dispatchWorkgroups(gx, gy);
+        pass.dispatchWorkgroups(gx, gy, d.gz);
         slot++;
       }
     }

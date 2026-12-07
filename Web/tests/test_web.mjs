@@ -19,6 +19,7 @@ import { CpuUpscaler } from "../src/cpu.js";
 import {
   buildConvDenseShader,
   buildConvIn3Shader,
+  buildConvWinogradF23Shader,
   buildFinalD2SRgbOutShader,
   buildPresentShader,
 } from "../src/shaders.js";
@@ -105,13 +106,17 @@ test("WGSL shader builders emit valid f32/f16 shaders for scale 2/4 and bilinear
   for (const useF16 of [false, true]) {
     const sIn = buildConvIn3Shader({ cOutV4: 4, useF16 });
     const sDense = buildConvDenseShader({ cInV4: 4, cOutV4: 4, activation: "leaky_relu", leakySlope: 0.1, residualAdd: true, useF16 });
+    const sWino = buildConvWinogradF23Shader({ cInV4: 8, cOutV4: 8, activation: "prelu", preluSlopes: new Array(32).fill(0.1), residualAdd: true, useF16 });
     assert.match(sIn, /var<storage, read> srcBuf: array<u32>/);
     assert.match(sIn, /unpack4x8unorm/);
     assert.match(sDense, /var<storage, read> resBuf:/);
-    assert.match(sDense, /acc \+= resBuf\[p \* planeStride \+ outPix\];/);
+    assert.match(sDense, /resBuf\[0u \* planeStride \+ outPix\]/);
+    assert.match(sWino, /var<workgroup> ldsV:/);
+    assert.match(sWino, /var<storage, read> resBuf:/);
     if (useF16) {
       assert.match(sIn, /^enable f16;/);
       assert.match(sDense, /mat4x4<f16>/);
+      assert.match(sWino, /mat4x4<f16>/);
     }
 
     for (const scale of [2, 4]) {
