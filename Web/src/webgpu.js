@@ -19,7 +19,8 @@ import {
   buildPresentShader,
   d2sDispatchConfig,
   denseDispatchConfig,
-  in3DispatchConfig,
+  WG_X,
+  WG_Y,
 } from "./shaders.js";
 import { planTiles } from "./tiling.js";
 
@@ -417,7 +418,7 @@ export class WebGPUUpscaler {
       let entrySpec;
 
       if (layer.role === "entry") {
-        dispatchCfg = in3DispatchConfig();
+        dispatchCfg = { outTileX: WG_X, outTileY: WG_Y, gz: 1, winograd: false };
         packed = packLayerParams(slice, hasPrelu ? layer.prelu_slopes : null, wantF16);
         const key = `in3:${layer.c_out}:${layer.activation}:${hasPrelu}:${manifest.leaky_slope}:${wantF16}`;
         entrySpec = {
