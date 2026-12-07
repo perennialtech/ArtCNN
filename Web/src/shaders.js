@@ -38,30 +38,28 @@ function types(useF16) {
       };
 }
 
-function preluConstDecl(preluSlopes, countV4, t) {
-  if (!preluSlopes || preluSlopes.length !== countV4 * 4) return "";
-  const vecs = [];
-  for (let p = 0; p < countV4; p++) {
-    const a = t.lit(preluSlopes[p * 4]);
-    const b = t.lit(preluSlopes[p * 4 + 1]);
-    const c = t.lit(preluSlopes[p * 4 + 2]);
-    const d = t.lit(preluSlopes[p * 4 + 3]);
-    vecs.push(`${t.V4}(${a}, ${b}, ${c}, ${d})`);
-  }
-  return `const PRELU_SLOPES = array<${t.V4}, ${countV4}>(${vecs.join(", ")});\n`;
-}
-
-function activationExpr(varName, activation, leakySlope, t, preluSlopes = null) {
+function activationExpr(varName, activation, leakySlope, t, preluOffsetExpr = null) {
   if (activation === "relu") {
     return `max(${varName}, ${t.zeroV4})`;
   }
   if (activation === "leaky_relu") {
     return `max(${varName}, ${varName} * ${t.lit(leakySlope)})`;
   }
-  if (activation === "prelu" && preluSlopes) {
-    return `max(${varName}, ${varName} * PRELU_SLOPES[p])`;
+  if (activation === "prelu" && preluOffsetExpr) {
+    return `max(${varName}, ${varName} * params[${preluOffsetExpr}])`;
   }
   return varName;
+}
+
+function catmullRomWeightsExact(t) {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return [
+    -0.5 * t3 + t2 - 0.5 * t,
+    1.5 * t3 - 2.5 * t2 + 1.0,
+    -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+    0.5 * t3 - 0.5 * t2,
+  ];
 }
 
 /**
@@ -69,8 +67,9 @@ function activationExpr(varName, activation, leakySlope, t, preluSlopes = null) 
  */
 export function buildConvIn3Shader({ cOutV4, activation = "none", leakySlope = 0.1, preluSlopes = null, useF16 = false }) {
   const t = types(useF16);
-  const preluDecl = activation === "prelu" ? preluConstDecl(preluSlopes, cOutV4, t) : "";
-  const act = activationExpr("acc", activation, leakySlope, t, preluSlopes);
+  const hasPrelu = activation === "prelu" && Boolean(preluSlopes);
+  const preluOff = cOutV4 * 28;
+  const act = activationExpr("acc", activation, leakySlope, t, hasPrelu ? `${preluOff}u + p` : null);
   const rgbExpr = useF16
     ? "vec4<f16>(vec3<f16>(textureLoad(srcTex, vec2<i32>(sx, sy), 0).rgb), 0.0h)"
     : "vec4<f32>(textureLoad(srcTex, vec2<i32>(sx, sy), 0).rgb, 0.0)";
@@ -90,7 +89,7 @@ const TILE_AREA: u32 = ${TILE_AREA}u;
 @group(0) @binding(2) var<storage, read> params: array<${t.V4}>;
 @group(0) @binding(3) var<storage, read_write> outBuf: array<${t.V4}>;
 
-${preluDecl}var<workgroup> tile: array<${t.V4}, ${TILE_AREA}>;
+var<workgroup> tile: array<${t.V4}, ${TILE_AREA}>;
 
 @compute @workgroup_size(${WG_X}, ${WG_Y})
 fn main(
@@ -154,8 +153,9 @@ export function buildConvDenseShader({
   useF16 = false,
 }) {
   const t = types(useF16);
-  const preluDecl = activation === "prelu" ? preluConstDecl(preluSlopes, cOutV4, t) : "";
-  const act = activationExpr("acc", activation, leakySlope, t, preluSlopes);
+  const hasPrelu = activation === "prelu" && Boolean(preluSlopes);
+  const preluOff = cOutV4 + cOutV4 * cInV4 * 36;
+  const act = activationExpr("acc", activation, leakySlope, t, hasPrelu ? `${preluOff}u + p` : null);
   const sharedElems = TILE_AREA * cInV4;
   const resBinding = residualAdd
     ? `@group(0) @binding(4) var<storage, read> resBuf: array<${t.V4}>;\n`
@@ -179,7 +179,7 @@ const TILE_AREA: u32 = ${TILE_AREA}u;
 @group(0) @binding(2) var<storage, read> params: array<${t.V4}>;
 @group(0) @binding(3) var<storage, read_write> outBuf: array<${t.V4}>;
 ${resBinding}
-${preluDecl}var<workgroup> tile: array<${t.V4}, ${sharedElems}>;
+var<workgroup> tile: array<${t.V4}, ${sharedElems}>;
 
 @compute @workgroup_size(${WG_X}, ${WG_Y})
 fn main(
@@ -237,9 +237,9 @@ ${resAddStmt}    outBuf[p * planeStride + outPix] = ${act};
 
 /**
  * Fused final pass for RGB 2x or 4x PixelShuffle:
- *   1. Loads (mix_global + conv0_skip) into shared memory
- *   2. Runs F -> 12 (2x: 3 vec4s) or F -> 48 (4x: 12 vec4s) 3x3 conv
- *   3. Adds optional bilinear or Catmull-Rom RGB skip from srcTex, preserves alpha,
+ *   1. Loads input features (optionally adding conv0 skipBuf if `fuseSkip` is true) into shared memory
+ *   2. Runs F -> 12 (2x: 3 vec4s) or F -> 48 (4x: 12 vec4s) 3x3 conv with scalarized register accumulators
+ *   3. Computes separable shared-memory Catmull-Rom or bilinear RGB skip from srcTex, preserves alpha,
  *      and writes scale x scale RGBA pixels.
  */
 export function buildFinalD2SRgbOutShader({
@@ -247,6 +247,7 @@ export function buildFinalD2SRgbOutShader({
   scale = 2,
   inputSkip = true,
   skipMode = "bilinear",
+  fuseSkip = false,
   useF16 = false,
 }) {
   if (scale !== 2 && scale !== 4) {
@@ -261,75 +262,136 @@ export function buildFinalD2SRgbOutShader({
   const cast3 = useF16
     ? "vec3<f32>(f32(rVal), f32(gVal), f32(bVal))"
     : "vec3<f32>(rVal, gVal, bVal)";
-  const invScaleLit = scale === 4 ? "0.25" : "0.5";
 
-  const samplerBinding =
-    skipMode === "bilinear" ? "@group(0) @binding(5) var linSampler: sampler;\n" : "";
+  const srcPad = skipMode === "catmull_rom" ? 2 : 1;
+  const srcTileW = WG_X + srcPad * 2;
+  const srcTileH = WG_Y + srcPad * 2;
+  const srcTileArea = srcTileW * srcTileH;
 
-  const skipHelpers =
-    skipMode === "catmull_rom"
-      ? `fn catmullRomWeights(t: f32) -> vec4<f32> {
-  let t2 = t * t;
-  let t3 = t2 * t;
-  return vec4<f32>(
-    -0.5 * t3 + t2 - 0.5 * t,
-    1.5 * t3 - 2.5 * t2 + 1.0,
-    -1.5 * t3 + 2.0 * t2 + 0.5 * t,
-    0.5 * t3 - 0.5 * t2,
-  );
-}
+  const skipBufBinding = fuseSkip ? `@group(0) @binding(2) var<storage, read> skipBuf: array<${t.V4}>;\n` : "";
+  const tileLoadExpr = fuseSkip ? "mixBuf[idx] + skipBuf[idx]" : "mixBuf[idx]";
 
-fn sampleCatmullRomRow(y: i32, x0: i32, x1: i32, x2: i32, x3: i32, wx: vec4<f32>) -> vec4<f32> {
-  return
-    textureLoad(srcTex, vec2<i32>(x0, y), 0) * wx.x +
-    textureLoad(srcTex, vec2<i32>(x1, y), 0) * wx.y +
-    textureLoad(srcTex, vec2<i32>(x2, y), 0) * wx.z +
-    textureLoad(srcTex, vec2<i32>(x3, y), 0) * wx.w;
-}
+  // Generate separable shared-memory skip interpolation & pixel write body
+  let skipAndWriteBody;
+  if (skipMode === "bilinear") {
+    if (scale === 2) {
+      skipAndWriteBody = `
+  let sr0 = lid.y * ${srcTileW}u + lid.x;
+  let sr1 = sr0 + ${srcTileW}u;
+  let sr2 = sr1 + ${srcTileW}u;
+  let h00 = srcTile[sr0] * 0.25 + srcTile[sr0 + 1u] * 0.75;
+  let h01 = srcTile[sr0 + 1u] * 0.75 + srcTile[sr0 + 2u] * 0.25;
+  let h10 = srcTile[sr1] * 0.25 + srcTile[sr1 + 1u] * 0.75;
+  let h11 = srcTile[sr1 + 1u] * 0.75 + srcTile[sr1 + 2u] * 0.25;
+  let h20 = srcTile[sr2] * 0.25 + srcTile[sr2 + 1u] * 0.75;
+  let h21 = srcTile[sr2 + 1u] * 0.75 + srcTile[sr2 + 2u] * 0.25;
 
-fn sampleCatmullRom(ox: u32, oy: u32) -> vec4<f32> {
-  let u = (f32(ox) + 0.5) * ${invScaleLit} - 0.5;
-  let v = (f32(oy) + 0.5) * ${invScaleLit} - 0.5;
-  let ix = i32(floor(u));
-  let iy = i32(floor(v));
-  let wx = catmullRomWeights(u - f32(ix));
-  let wy = catmullRomWeights(v - f32(iy));
-  let maxX = i32(dims.width) - 1;
-  let maxY = i32(dims.height) - 1;
-  let x0 = clamp(ix - 1, 0, maxX);
-  let x1 = clamp(ix, 0, maxX);
-  let x2 = clamp(ix + 1, 0, maxX);
-  let x3 = clamp(ix + 2, 0, maxX);
-  let y0 = clamp(iy - 1, 0, maxY);
-  let y1 = clamp(iy, 0, maxY);
-  let y2 = clamp(iy + 1, 0, maxY);
-  let y3 = clamp(iy + 2, 0, maxY);
-  return
-    sampleCatmullRomRow(y0, x0, x1, x2, x3, wx) * wy.x +
-    sampleCatmullRomRow(y1, x0, x1, x2, x3, wx) * wy.y +
-    sampleCatmullRomRow(y2, x0, x1, x2, x3, wx) * wy.z +
-    sampleCatmullRomRow(y3, x0, x1, x2, x3, wx) * wy.w;
-}
+  let ox = i32(gid.x * 2u);
+  let oy = i32(gid.y * 2u);
+  writeOut(ox, oy, acc0.x, acc1.x, acc2.x, h00 * 0.25 + h10 * 0.75);
+  writeOut(ox + 1, oy, acc0.y, acc1.y, acc2.y, h01 * 0.25 + h11 * 0.75);
+  writeOut(ox, oy + 1, acc0.z, acc1.z, acc2.z, h10 * 0.75 + h20 * 0.25);
+  writeOut(ox + 1, oy + 1, acc0.w, acc1.w, acc2.w, h11 * 0.75 + h21 * 0.25);`;
+    } else {
+      skipAndWriteBody = `
+  let sr0 = lid.y * ${srcTileW}u + lid.x;
+  let sr1 = sr0 + ${srcTileW}u;
+  let sr2 = sr1 + ${srcTileW}u;
+  let h00 = srcTile[sr0] * 0.375 + srcTile[sr0 + 1u] * 0.625;
+  let h01 = srcTile[sr0] * 0.125 + srcTile[sr0 + 1u] * 0.875;
+  let h02 = srcTile[sr0 + 1u] * 0.875 + srcTile[sr0 + 2u] * 0.125;
+  let h03 = srcTile[sr0 + 1u] * 0.625 + srcTile[sr0 + 2u] * 0.375;
 
-fn writeSubpixel(ox: u32, oy: u32, rVal: ${t.F}, gVal: ${t.F}, bVal: ${t.F}, invOutSize: vec2<f32>) {
-  let _unused = invOutSize;
-  let baseRgba = sampleCatmullRom(ox, oy);
-  let resRgb = ${cast3};
-  let rgbOut = clamp(resRgb${skipExpr}, vec3<f32>(0.0), vec3<f32>(1.0));
-  let aOut = clamp(baseRgba.a, 0.0, 1.0);
-  textureStore(outTex, vec2<i32>(i32(ox), i32(oy)), vec4<f32>(rgbOut, aOut));
-}`
-      : `fn writeSubpixel(ox: u32, oy: u32, rVal: ${t.F}, gVal: ${t.F}, bVal: ${t.F}, invOutSize: vec2<f32>) {
-  let uv = (vec2<f32>(f32(ox), f32(oy)) + vec2<f32>(0.5, 0.5)) * invOutSize;
-  let baseRgba = textureSampleLevel(srcTex, linSampler, uv, 0.0);
-  let resRgb = ${cast3};
-  let rgbOut = clamp(resRgb${skipExpr}, vec3<f32>(0.0), vec3<f32>(1.0));
-  textureStore(outTex, vec2<i32>(i32(ox), i32(oy)), vec4<f32>(rgbOut, baseRgba.a));
-}`;
+  let h10 = srcTile[sr1] * 0.375 + srcTile[sr1 + 1u] * 0.625;
+  let h11 = srcTile[sr1] * 0.125 + srcTile[sr1 + 1u] * 0.875;
+  let h12 = srcTile[sr1 + 1u] * 0.875 + srcTile[sr1 + 2u] * 0.125;
+  let h13 = srcTile[sr1 + 1u] * 0.625 + srcTile[sr1 + 2u] * 0.375;
 
-  const convAndWriteBody =
-    scale === 2
-      ? `  var acc0 = params[0];
+  let h20 = srcTile[sr2] * 0.375 + srcTile[sr2 + 1u] * 0.625;
+  let h21 = srcTile[sr2] * 0.125 + srcTile[sr2 + 1u] * 0.875;
+  let h22 = srcTile[sr2 + 1u] * 0.875 + srcTile[sr2 + 2u] * 0.125;
+  let h23 = srcTile[sr2 + 1u] * 0.625 + srcTile[sr2 + 2u] * 0.375;
+
+  let ox = i32(gid.x * 4u);
+  let oy = i32(gid.y * 4u);
+  writeOut(ox, oy, acc0.x, acc4.x, acc8.x, h00 * 0.375 + h10 * 0.625);
+  writeOut(ox + 1, oy, acc0.y, acc4.y, acc8.y, h01 * 0.375 + h11 * 0.625);
+  writeOut(ox + 2, oy, acc0.z, acc4.z, acc8.z, h02 * 0.375 + h12 * 0.625);
+  writeOut(ox + 3, oy, acc0.w, acc4.w, acc8.w, h03 * 0.375 + h13 * 0.625);
+
+  writeOut(ox, oy + 1, acc1.x, acc5.x, acc9.x, h00 * 0.125 + h10 * 0.875);
+  writeOut(ox + 1, oy + 1, acc1.y, acc5.y, acc9.y, h01 * 0.125 + h11 * 0.875);
+  writeOut(ox + 2, oy + 1, acc1.z, acc5.z, acc9.z, h02 * 0.125 + h12 * 0.875);
+  writeOut(ox + 3, oy + 1, acc1.w, acc5.w, acc9.w, h03 * 0.125 + h13 * 0.875);
+
+  writeOut(ox, oy + 2, acc2.x, acc6.x, acc10.x, h10 * 0.875 + h20 * 0.125);
+  writeOut(ox + 1, oy + 2, acc2.y, acc6.y, acc10.y, h11 * 0.875 + h21 * 0.125);
+  writeOut(ox + 2, oy + 2, acc2.z, acc6.z, acc10.z, h12 * 0.875 + h22 * 0.125);
+  writeOut(ox + 3, oy + 2, acc2.w, acc6.w, acc10.w, h13 * 0.875 + h23 * 0.125);
+
+  writeOut(ox, oy + 3, acc3.x, acc7.x, acc11.x, h10 * 0.625 + h20 * 0.375);
+  writeOut(ox + 1, oy + 3, acc3.y, acc7.y, acc11.y, h11 * 0.625 + h21 * 0.375);
+  writeOut(ox + 2, oy + 3, acc3.z, acc7.z, acc11.z, h12 * 0.625 + h22 * 0.375);
+  writeOut(ox + 3, oy + 3, acc3.w, acc7.w, acc11.w, h13 * 0.625 + h23 * 0.375);`;
+    }
+  } else if (scale === 2) {
+    const w75 = catmullRomWeightsExact(0.75);
+    const w25 = catmullRomWeightsExact(0.25);
+    const f = (v) => v.toFixed(8);
+    const hRows = [];
+    for (let r = 0; r < 5; r++) {
+      hRows.push(`  let sr${r} = (lid.y + ${r}u) * ${srcTileW}u + lid.x;`);
+      hRows.push(
+        `  let h${r}_0 = srcTile[sr${r}] * ${f(w75[0])} + srcTile[sr${r} + 1u] * ${f(w75[1])} + srcTile[sr${r} + 2u] * ${f(w75[2])} + srcTile[sr${r} + 3u] * ${f(w75[3])};`,
+      );
+      hRows.push(
+        `  let h${r}_1 = srcTile[sr${r} + 1u] * ${f(w25[0])} + srcTile[sr${r} + 2u] * ${f(w25[1])} + srcTile[sr${r} + 3u] * ${f(w25[2])} + srcTile[sr${r} + 4u] * ${f(w25[3])};`,
+      );
+    }
+    skipAndWriteBody = `
+${hRows.join("\n")}
+  let ox = i32(gid.x * 2u);
+  let oy = i32(gid.y * 2u);
+  writeOut(ox, oy, acc0.x, acc1.x, acc2.x, h0_0 * ${f(w75[0])} + h1_0 * ${f(w75[1])} + h2_0 * ${f(w75[2])} + h3_0 * ${f(w75[3])});
+  writeOut(ox + 1, oy, acc0.y, acc1.y, acc2.y, h0_1 * ${f(w75[0])} + h1_1 * ${f(w75[1])} + h2_1 * ${f(w75[2])} + h3_1 * ${f(w75[3])});
+  writeOut(ox, oy + 1, acc0.z, acc1.z, acc2.z, h1_0 * ${f(w25[0])} + h2_0 * ${f(w25[1])} + h3_0 * ${f(w25[2])} + h4_0 * ${f(w25[3])});
+  writeOut(ox + 1, oy + 1, acc0.w, acc1.w, acc2.w, h1_1 * ${f(w25[0])} + h2_1 * ${f(w25[1])} + h3_1 * ${f(w25[2])} + h4_1 * ${f(w25[3])});`;
+  } else {
+    const phases = [
+      { w: catmullRomWeightsExact(0.625), shift: 0 },
+      { w: catmullRomWeightsExact(0.875), shift: 0 },
+      { w: catmullRomWeightsExact(0.125), shift: 1 },
+      { w: catmullRomWeightsExact(0.375), shift: 1 },
+    ];
+    const f = (v) => v.toFixed(8);
+    const lines = [];
+    for (let r = 0; r < 5; r++) {
+      lines.push(`  let sr${r} = (lid.y + ${r}u) * ${srcTileW}u + lid.x;`);
+      lines.push(`  let p${r}_0 = srcTile[sr${r}]; let p${r}_1 = srcTile[sr${r} + 1u]; let p${r}_2 = srcTile[sr${r} + 2u]; let p${r}_3 = srcTile[sr${r} + 3u]; let p${r}_4 = srcTile[sr${r} + 4u];`);
+      for (let dx = 0; dx < 4; dx++) {
+        const { w, shift } = phases[dx];
+        lines.push(
+          `  let h${r}_${dx} = p${r}_${shift} * ${f(w[0])} + p${r}_${shift + 1} * ${f(w[1])} + p${r}_${shift + 2} * ${f(w[2])} + p${r}_${shift + 3} * ${f(w[3])};`,
+        );
+      }
+    }
+    lines.push(`  let ox = i32(gid.x * 4u);`);
+    lines.push(`  let oy = i32(gid.y * 4u);`);
+    const comps = ["x", "y", "z", "w"];
+    for (let dy = 0; dy < 4; dy++) {
+      const { w, shift } = phases[dy];
+      for (let dx = 0; dx < 4; dx++) {
+        const c = comps[dx];
+        const bExpr = `h${shift}_${dx} * ${f(w[0])} + h${shift + 1}_${dx} * ${f(w[1])} + h${shift + 2}_${dx} * ${f(w[2])} + h${shift + 3}_${dx} * ${f(w[3])}`;
+        lines.push(`  writeOut(ox + ${dx}, oy + ${dy}, acc${dy}.${c}, acc${4 + dy}.${c}, acc${8 + dy}.${c}, ${bExpr});`);
+      }
+    }
+    skipAndWriteBody = "\n" + lines.join("\n");
+  }
+
+  let convBody;
+  if (scale === 2) {
+    convBody = `  var acc0 = params[0];
   var acc1 = params[1];
   var acc2 = params[2];
   let strideP = C_IN_V4 * 36u;
@@ -345,29 +407,26 @@ fn writeSubpixel(ox: u32, oy: u32, rVal: ${t.F}, gVal: ${t.F}, bVal: ${t.F}, inv
       for (var kx = 0u; kx < 3u; kx++) {
         let v = tile[rowBase + kx];
         let kOff = zOff + (ky * 3u + kx) * 4u;
-        let m0 = ${t.M4}(params[b0 + kOff], params[b0 + kOff + 1u], params[b0 + kOff + 2u], params[b0 + kOff + 3u]);
-        let m1 = ${t.M4}(params[b1 + kOff], params[b1 + kOff + 1u], params[b1 + kOff + 2u], params[b1 + kOff + 3u]);
-        let m2 = ${t.M4}(params[b2 + kOff], params[b2 + kOff + 1u], params[b2 + kOff + 2u], params[b2 + kOff + 3u]);
-        acc0 += m0 * v;
-        acc1 += m1 * v;
-        acc2 += m2 * v;
+        acc0 += ${t.M4}(params[b0 + kOff], params[b0 + kOff + 1u], params[b0 + kOff + 2u], params[b0 + kOff + 3u]) * v;
+        acc1 += ${t.M4}(params[b1 + kOff], params[b1 + kOff + 1u], params[b1 + kOff + 2u], params[b1 + kOff + 3u]) * v;
+        acc2 += ${t.M4}(params[b2 + kOff], params[b2 + kOff + 1u], params[b2 + kOff + 2u], params[b2 + kOff + 3u]) * v;
       }
     }
-  }
-
-  let ox = gid.x * 2u;
-  let oy = gid.y * 2u;
-  let invOutSize = vec2<f32>(1.0 / f32(dims.width * 2u), 1.0 / f32(dims.height * 2u));
-  writeSubpixel(ox, oy, acc0.x, acc1.x, acc2.x, invOutSize);
-  writeSubpixel(ox + 1u, oy, acc0.y, acc1.y, acc2.y, invOutSize);
-  writeSubpixel(ox, oy + 1u, acc0.z, acc1.z, acc2.z, invOutSize);
-  writeSubpixel(ox + 1u, oy + 1u, acc0.w, acc1.w, acc2.w, invOutSize);`
-      : `  var acc = array<${t.V4}, 12>(
-    params[0], params[1], params[2], params[3],
-    params[4], params[5], params[6], params[7],
-    params[8], params[9], params[10], params[11],
-  );
+  }`;
+  } else {
+    const accDecls = [];
+    const baseDecls = [];
+    const macStmts = [];
+    for (let p = 0; p < 12; p++) {
+      accDecls.push(`  var acc${p} = params[${p}];`);
+      baseDecls.push(`  let b${p} = 12u + strideP * ${p}u;`);
+      macStmts.push(
+        `        acc${p} += ${t.M4}(params[b${p} + kOff], params[b${p} + kOff + 1u], params[b${p} + kOff + 2u], params[b${p} + kOff + 3u]) * v;`,
+      );
+    }
+    convBody = `${accDecls.join("\n")}
   let strideP = C_IN_V4 * 36u;
+${baseDecls.join("\n")}
 
   for (var z = 0u; z < C_IN_V4; z++) {
     let zTile = z * TILE_AREA;
@@ -377,27 +436,11 @@ fn writeSubpixel(ox: u32, oy: u32, rVal: ${t.F}, gVal: ${t.F}, bVal: ${t.F}, inv
       for (var kx = 0u; kx < 3u; kx++) {
         let v = tile[rowBase + kx];
         let kOff = zOff + (ky * 3u + kx) * 4u;
-        for (var p = 0u; p < 12u; p++) {
-          let pOff = 12u + p * strideP + kOff;
-          let m = ${t.M4}(params[pOff], params[pOff + 1u], params[pOff + 2u], params[pOff + 3u]);
-          acc[p] += m * v;
-        }
+${macStmts.join("\n")}
       }
     }
-  }
-
-  let ox = gid.x * 4u;
-  let oy = gid.y * 4u;
-  let invOutSize = vec2<f32>(1.0 / f32(dims.width * 4u), 1.0 / f32(dims.height * 4u));
-  for (var dy = 0u; dy < 4u; dy++) {
-    let rRow = acc[dy];
-    let gRow = acc[4u + dy];
-    let bRow = acc[8u + dy];
-    writeSubpixel(ox, oy + dy, rRow.x, gRow.x, bRow.x, invOutSize);
-    writeSubpixel(ox + 1u, oy + dy, rRow.y, gRow.y, bRow.y, invOutSize);
-    writeSubpixel(ox + 2u, oy + dy, rRow.z, gRow.z, bRow.z, invOutSize);
-    writeSubpixel(ox + 3u, oy + dy, rRow.w, gRow.w, bRow.w, invOutSize);
   }`;
+  }
 
   return /* wgsl */ `${t.enable}
 struct Dims {
@@ -409,17 +452,24 @@ const C_IN_V4: u32 = ${cInV4}u;
 const TILE_W: u32 = ${TILE_W}u;
 const TILE_H: u32 = ${TILE_H}u;
 const TILE_AREA: u32 = ${TILE_AREA}u;
+const SRC_TILE_W: u32 = ${srcTileW}u;
+const SRC_TILE_H: u32 = ${srcTileH}u;
 
 @group(0) @binding(0) var<uniform> dims: Dims;
 @group(0) @binding(1) var<storage, read> mixBuf: array<${t.V4}>;
-@group(0) @binding(2) var<storage, read> skipBuf: array<${t.V4}>;
-@group(0) @binding(3) var<storage, read> params: array<${t.V4}>;
+${skipBufBinding}@group(0) @binding(3) var<storage, read> params: array<${t.V4}>;
 @group(0) @binding(4) var srcTex: texture_2d<f32>;
-${samplerBinding}@group(0) @binding(6) var outTex: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(6) var outTex: texture_storage_2d<rgba8unorm, write>;
 
 var<workgroup> tile: array<${t.V4}, ${sharedElems}>;
+var<workgroup> srcTile: array<vec4<f32>, ${srcTileArea}>;
 
-${skipHelpers}
+fn writeOut(ox: i32, oy: i32, rVal: ${t.F}, gVal: ${t.F}, bVal: ${t.F}, baseRgba: vec4<f32>) {
+  let resRgb = ${cast3};
+  let rgbOut = clamp(resRgb${skipExpr}, vec3<f32>(0.0), vec3<f32>(1.0));
+  let aOut = clamp(baseRgba.a, 0.0, 1.0);
+  textureStore(outTex, vec2<i32>(ox, oy), vec4<f32>(rgbOut, aOut));
+}
 
 @compute @workgroup_size(${WG_X}, ${WG_Y})
 fn main(
@@ -442,8 +492,20 @@ fn main(
       let tOff = ty * TILE_W + tx;
       for (var z = 0u; z < C_IN_V4; z++) {
         let idx = z * planeStride + pix;
-        tile[z * TILE_AREA + tOff] = select(${t.zeroV4}, mixBuf[idx] + skipBuf[idx], inBounds);
+        tile[z * TILE_AREA + tOff] = select(${t.zeroV4}, ${tileLoadExpr}, inBounds);
       }
+    }
+  }
+
+  let sBaseX = i32(wid.x * ${WG_X}u) - ${srcPad};
+  let sBaseY = i32(wid.y * ${WG_Y}u) - ${srcPad};
+  let maxX = w - 1;
+  let maxY = h - 1;
+  for (var ty = lid.y; ty < SRC_TILE_H; ty += ${WG_Y}u) {
+    let sy = clamp(sBaseY + i32(ty), 0, maxY);
+    for (var tx = lid.x; tx < SRC_TILE_W; tx += ${WG_X}u) {
+      let sx = clamp(sBaseX + i32(tx), 0, maxX);
+      srcTile[ty * SRC_TILE_W + tx] = textureLoad(srcTex, vec2<i32>(sx, sy), 0);
     }
   }
   workgroupBarrier();
@@ -452,7 +514,8 @@ fn main(
     return;
   }
 
-${convAndWriteBody}
+${convBody}
+${skipAndWriteBody}
 }
 `;
 }

@@ -118,20 +118,12 @@ test("WGSL shader builders emit valid f32/f16 shaders for scale 2/4 and bilinear
         const sFinal = buildFinalD2SRgbOutShader({ cInV4: 4, scale, inputSkip: true, skipMode, useF16 });
         if (scale === 2) {
           assert.match(sFinal, /var acc2 = params\[2\];/);
-          assert.match(sFinal, /let ox = gid\.x \* 2u;/);
+          assert.match(sFinal, /let ox = i32\(gid\.x \* 2u\);/);
         } else {
-          assert.match(sFinal, /var acc = array<vec4<f(?:16|32)>, 12>/);
-          assert.match(sFinal, /let ox = gid\.x \* 4u;/);
-          assert.match(sFinal, /for \(var dy = 0u; dy < 4u; dy\+\+\)/);
+          assert.match(sFinal, /var acc11 = params\[11\];/);
+          assert.match(sFinal, /let ox = i32\(gid\.x \* 4u\);/);
         }
-        if (skipMode === "bilinear") {
-          assert.match(sFinal, /var linSampler: sampler;/);
-          assert.match(sFinal, /textureSampleLevel\(srcTex, linSampler/);
-        } else {
-          assert.doesNotMatch(sFinal, /var linSampler: sampler;/);
-          assert.match(sFinal, /fn catmullRomWeights/);
-          assert.match(sFinal, /fn sampleCatmullRom/);
-        }
+        assert.match(sFinal, /var<workgroup> srcTile:/);
         if (useF16) {
           assert.match(sFinal, /vec3<f32>\(f32\(rVal\)/);
         }

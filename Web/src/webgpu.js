@@ -38,6 +38,47 @@ function sourceToImageData(source) {
   return ctx.getImageData(0, 0, width, height);
 }
 
+const _f32View = new Float32Array(1);
+const _u32View = new Uint32Array(_f32View.buffer);
+
+function float32ToFloat16Bits(val) {
+  _f32View[0] = val;
+  const x = _u32View[0];
+  const sign = (x >> 16) & 0x8000;
+  const exp = ((x >> 23) & 0xff) - 127 + 15;
+  let frac = x & 0x007fffff;
+  if (exp <= 0) {
+    if (exp < -10) return sign;
+    frac |= 0x00800000;
+    const shift = 14 - exp;
+    const roundBit = 1 << (shift - 1);
+    const half = (frac + roundBit - 1 + ((frac >> shift) & 1)) >> shift;
+    return sign | half;
+  }
+  if (exp >= 31) {
+    return sign | 0x7c00 | (frac ? 0x0200 : 0);
+  }
+  const round = frac + 0x00000fff + ((frac >> 13) & 1);
+  return sign | ((exp << 10) + (round >> 13));
+}
+
+function packLayerParams(slice, preluSlopes, useF16) {
+  if (!preluSlopes) return slice;
+  const slopeBytes = useF16 ? preluSlopes.length * 2 : preluSlopes.length * 4;
+  const combined = new Uint8Array(slice.byteLength + slopeBytes);
+  combined.set(slice, 0);
+  if (useF16) {
+    const out = new Uint16Array(combined.buffer, slice.byteLength, preluSlopes.length);
+    for (let i = 0; i < preluSlopes.length; i++) {
+      out[i] = float32ToFloat16Bits(preluSlopes[i]);
+    }
+  } else {
+    const out = new Float32Array(combined.buffer, slice.byteLength, preluSlopes.length);
+    out.set(preluSlopes);
+  }
+  return combined;
+}
+
 function cropRgba(rgba, width, sx, sy, sw, sh) {
   const out = new Uint8Array(sw * sh * 4);
   for (let y = 0; y < sh; y++) {
@@ -130,60 +171,76 @@ export class WebGPUUpscaler {
     const modelScale = manifest.scale || 2;
     const skipMode = manifest.skip_mode || "bilinear";
     const rawBytes = new Uint8Array(weights.buffer, weights.byteOffset, weights.byteLength);
-    const layerPipelines = [];
+    const hasMixGlobal = manifest.layers.some((layer) => layer.role === "mix_global");
     const weightBuffers = [];
+    const pipelineCache = new Map();
+    const pipelinePromises = [];
 
     for (const layer of manifest.layers) {
       const offset = wantF16 ? layer.byte_offset_f16 : layer.byte_offset;
       const length = wantF16 ? layer.byte_length_f16 : layer.byte_length;
       const slice = rawBytes.subarray(offset, offset + length);
+      const hasPrelu = layer.activation === "prelu" && Boolean(layer.prelu_slopes);
+      const packed = packLayerParams(slice, hasPrelu ? layer.prelu_slopes : null, wantF16);
       const buf = device.createBuffer({
-        size: slice.byteLength,
+        size: packed.byteLength,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
-      device.queue.writeBuffer(buf, 0, slice);
+      device.queue.writeBuffer(buf, 0, packed);
       weightBuffers.push(buf);
 
-      let code;
+      const fuseMixSkip = layer.role === "mix_global";
+      let cacheKey;
+      let buildCode;
       if (layer.role === "entry") {
-        code = buildConvIn3Shader({
-          cOutV4: layer.c_out / 4,
-          activation: layer.activation,
-          leakySlope: manifest.leaky_slope,
-          preluSlopes: layer.prelu_slopes ?? null,
-          useF16: wantF16,
-        });
+        cacheKey = `in3:${layer.c_out}:${layer.activation}:${hasPrelu}:${manifest.leaky_slope}:${wantF16}`;
+        buildCode = () =>
+          buildConvIn3Shader({
+            cOutV4: layer.c_out / 4,
+            activation: layer.activation,
+            leakySlope: manifest.leaky_slope,
+            preluSlopes: hasPrelu ? layer.prelu_slopes : null,
+            useF16: wantF16,
+          });
       } else if (layer.role === "features_d2s") {
-        code = buildFinalD2SRgbOutShader({
-          cInV4: layer.c_in / 4,
-          scale: modelScale,
-          inputSkip: manifest.input_skip,
-          skipMode,
-          useF16: wantF16,
-        });
+        cacheKey = `d2s:${layer.c_in}:${modelScale}:${manifest.input_skip}:${skipMode}:${!hasMixGlobal}:${wantF16}`;
+        buildCode = () =>
+          buildFinalD2SRgbOutShader({
+            cInV4: layer.c_in / 4,
+            scale: modelScale,
+            inputSkip: manifest.input_skip,
+            skipMode,
+            fuseSkip: !hasMixGlobal,
+            useF16: wantF16,
+          });
       } else {
-        code = buildConvDenseShader({
-          cInV4: layer.c_in / 4,
-          cOutV4: layer.c_out / 4,
-          activation: layer.activation,
-          leakySlope: manifest.leaky_slope,
-          preluSlopes: layer.prelu_slopes ?? null,
-          residualAdd: Boolean(layer.residual_add),
-          useF16: wantF16,
-        });
+        const resAdd = Boolean(layer.residual_add) || fuseMixSkip;
+        cacheKey = `dense:${layer.c_in}:${layer.c_out}:${layer.activation}:${hasPrelu}:${manifest.leaky_slope}:${resAdd}:${wantF16}`;
+        buildCode = () =>
+          buildConvDenseShader({
+            cInV4: layer.c_in / 4,
+            cOutV4: layer.c_out / 4,
+            activation: layer.activation,
+            leakySlope: manifest.leaky_slope,
+            preluSlopes: hasPrelu ? layer.prelu_slopes : null,
+            residualAdd: resAdd,
+            useF16: wantF16,
+          });
       }
 
-      layerPipelines.push(
-        device.createComputePipeline({
+      let pPromise = pipelineCache.get(cacheKey);
+      if (!pPromise) {
+        const module = device.createShaderModule({ code: buildCode() });
+        pPromise = device.createComputePipelineAsync({
           layout: "auto",
-          compute: {
-            module: device.createShaderModule({ code }),
-            entryPoint: "main",
-          },
-        }),
-      );
+          compute: { module, entryPoint: "main" },
+        });
+        pipelineCache.set(cacheKey, pPromise);
+      }
+      pipelinePromises.push(pPromise);
     }
 
+    const layerPipelines = await Promise.all(pipelinePromises);
     return new WebGPUUpscaler(device, model, { layers: layerPipelines }, weightBuffers, wantF16);
   }
 
@@ -266,17 +323,32 @@ export class WebGPUUpscaler {
           }),
         );
         curBuf = nextBuf;
+      } else if (layer.role === "mix_global") {
+        const dstBuf = curBuf === bufA ? bufB : bufA;
+        layerBindGroups.push(
+          device.createBindGroup({
+            layout: pipeline.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: { buffer: this._dimsBuffer } },
+              { binding: 1, resource: { buffer: curBuf } },
+              { binding: 2, resource: { buffer: this._weightBuffers[i] } },
+              { binding: 3, resource: { buffer: dstBuf } },
+              { binding: 4, resource: { buffer: skipBuf } },
+            ],
+          }),
+        );
+        curBuf = dstBuf;
       } else if (layer.role === "features_d2s") {
+        const hasMixGlobal = layers.some((l) => l.role === "mix_global");
         const entries = [
           { binding: 0, resource: { buffer: this._dimsBuffer } },
           { binding: 1, resource: { buffer: curBuf } },
-          { binding: 2, resource: { buffer: skipBuf } },
           { binding: 3, resource: { buffer: this._weightBuffers[i] } },
           { binding: 4, resource: srcTex.createView() },
           { binding: 6, resource: outTex.createView() },
         ];
-        if (this._skipMode === "bilinear") {
-          entries.push({ binding: 5, resource: this._sampler });
+        if (!hasMixGlobal) {
+          entries.push({ binding: 2, resource: { buffer: skipBuf } });
         }
         layerBindGroups.push(
           device.createBindGroup({
