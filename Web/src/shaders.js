@@ -150,7 +150,7 @@ export function useWinogradD2S({ cInV4, scale = 2, skipMode = "bilinear", useF16
  *
  * Weight buffer layout (`params`, array<vec4<F>>):
  *   [0 .. C_OUT_V4): biases
- *   [C_OUT_V4 .. C_OUT_V4 + 16 * C_IN_V4 * C_OUT_V4 * 4): U[freq][z][p][col0..3]
+ *   [C_OUT_V4 .. C_OUT_V4 + 16 * C_IN_V4 * C_OUT_V4 * 4): U[wave][pGroup][z][fk][pi][col0..3]
  *   [PRELU_OFF .. PRELU_OFF + C_OUT_V4): optional PReLU slopes
  */
 export function buildConvWinogradF23Shader({
@@ -165,7 +165,7 @@ export function buildConvWinogradF23Shader({
   maxWorkgroupStorageBytes = 16384,
 }) {
   const t = types(useF16);
-  const { pBlk } = denseDispatchConfig({ cInV4, cOutV4, useF16 });
+  const { pBlk, gz } = denseDispatchConfig({ cInV4, cOutV4, useF16 });
   const vec4Bytes = useF16 ? 8 : 16;
   const zBlk = Math.min(cInV4, maxWorkgroupStorageBytes >= 4 * 324 * vec4Bytes ? 4 : 2);
   // Batch 2 output channels per Phase-3 barrier in f16 (16 KB LDS); keep b=1 in f32 (<= 20.7 KB LDS)
@@ -189,17 +189,16 @@ export function buildConvWinogradF23Shader({
     );
   }
 
+  const zWeightStrideV4 = 4 * pBlk * 4;
+  const waveGroupStrideV4 = cInV4 * zWeightStrideV4;
   const macLines = [];
   for (let fk = 0; fk < 4; fk++) {
-    macLines.push(`        {`);
-    macLines.push(`          let wF = wBase + ${fk * cInV4 * cOutV4 * 4}u;`);
     for (let pi = 0; pi < pBlk; pi++) {
-      const off = pi * 4;
+      const off = (fk * pBlk + pi) * 4;
       macLines.push(
-        `          m${fk}_${pi} += ${t.M4}(params[wF + ${off}u], params[wF + ${off + 1}u], params[wF + ${off + 2}u], params[wF + ${off + 3}u]) * v${fk};`,
+        `        m${fk}_${pi} += ${t.M4}(params[wZ + ${off}u], params[wZ + ${off + 1}u], params[wZ + ${off + 2}u], params[wZ + ${off + 3}u]) * v${fk};`,
       );
     }
-    macLines.push(`        }`);
   }
 
   const slopeLoad = hasPrelu ? `        let slope = params[${preluOff}u + pIdx];\n` : "";
@@ -293,7 +292,7 @@ fn main(
 
 ${accDecls.join("\n")}
 
-  let wWaveBase = C_OUT_V4 + (f0 * C_IN_V4 * C_OUT_V4 + pBase) * 4u;
+  let wWaveBase = C_OUT_V4 + (wave * ${gz}u + wid.z) * ${waveGroupStrideV4}u;
 
   for (var z0 = 0u; z0 < C_IN_V4; z0 += Z_BLK) {
     let zCount = min(Z_BLK, C_IN_V4 - z0);
@@ -330,7 +329,7 @@ ${accDecls.join("\n")}
         let v2 = t2 - t1;
         let v3 = t1 - t3;
 
-        let wBase = wWaveBase + (z0 + zi) * C_OUT_V4 * 4u;
+        let wZ = wWaveBase + (z0 + zi) * ${zWeightStrideV4}u;
 ${macLines.join("\n")}
       }
     }
@@ -702,14 +701,23 @@ ${baseDecls.join("\n")}
       for (var zi = 0u; zi < zCount; zi++) {
         let zTile = zi * TILE_AREA;
         let zOff = (z0 + zi) * 36u;
-        for (var ky = 0u; ky < 3u; ky++) {
-          let rowBase = zTile + (lid.y + ky) * TILE_W + lid.x;
-          for (var kx = 0u; kx < 3u; kx++) {
-            let v = tile[rowBase + kx];
-            let kOff = zOff + (ky * 3u + kx) * 4u;
-${macStmts.join("\n")}
-          }
-        }
+        let r0 = zTile + lid.y * TILE_W + lid.x;
+        let r1 = r0 + TILE_W;
+        let r2 = r1 + TILE_W;
+${(() => {
+  const unrolled = [];
+  for (let ky = 0; ky < 3; ky++) {
+    for (let kx = 0; kx < 3; kx++) {
+      const kOff = (ky * 3 + kx) * 4;
+      unrolled.push(`        {`);
+      unrolled.push(`          let v = tile[r${ky} + ${kx}u];`);
+      unrolled.push(`          let kOff = zOff + ${kOff}u;`);
+      unrolled.push(...macStmts);
+      unrolled.push(`        }`);
+    }
+  }
+  return unrolled.join("\n");
+})()}
       }
     }
     workgroupBarrier();
@@ -958,17 +966,16 @@ export function buildFinalD2SWinogradF23Shader({
         `    var m0_${pi} = ${t.zeroV4}; var m1_${pi} = ${t.zeroV4}; var m2_${pi} = ${t.zeroV4}; var m3_${pi} = ${t.zeroV4};`,
       );
     }
+    const zWeightStrideV4 = 4 * passPBlk * 4;
+    const waveGroupStrideV4 = cInV4 * zWeightStrideV4;
     const macLines = [];
     for (let fk = 0; fk < 4; fk++) {
-      macLines.push(`          {`);
-      macLines.push(`            let wF = wBase + ${fk * cInV4 * cOutV4 * 4}u;`);
       for (let pi = 0; pi < passPBlk; pi++) {
-        const off = pi * 4;
+        const off = (fk * passPBlk + pi) * 4;
         macLines.push(
-          `            m${fk}_${pi} += ${t.M4}(params[wF + ${off}u], params[wF + ${off + 1}u], params[wF + ${off + 2}u], params[wF + ${off + 3}u]) * v${fk};`,
+          `          m${fk}_${pi} += ${t.M4}(params[wZ + ${off}u], params[wZ + ${off + 1}u], params[wZ + ${off + 2}u], params[wZ + ${off + 3}u]) * v${fk};`,
         );
       }
-      macLines.push(`          }`);
     }
 
     const p3Blocks = [];
@@ -1014,7 +1021,7 @@ ${extractAcc.join("\n")}
 
     passBlocks.push(`  {
 ${mDecls.join("\n")}
-    let wWaveBase = ${cOutV4}u + (f0 * ${cInV4 * cOutV4}u + ${pStart}u) * 4u;
+    let wWaveBase = ${cOutV4}u + (wave * ${numPasses}u + ${passIdx}u) * ${waveGroupStrideV4}u;
     for (var z0 = 0u; z0 < C_IN_V4; z0 += Z_BLK) {
       let zCount = min(Z_BLK, C_IN_V4 - z0);
 ${zLoadLines.join("\n")}
@@ -1034,7 +1041,7 @@ ${zLoadLines.join("\n")}
           let v1 = t1 + t2;
           let v2 = t2 - t1;
           let v3 = t1 - t3;
-          let wBase = wWaveBase + (z0 + zi) * ${cOutV4 * 4}u;
+          let wZ = wWaveBase + (z0 + zi) * ${zWeightStrideV4}u;
 ${macLines.join("\n")}
         }
       }

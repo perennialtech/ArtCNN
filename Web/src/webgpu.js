@@ -86,12 +86,15 @@ function packLayerParams(slice, preluSlopes, useF16) {
 }
 
 /**
- * Transform packed dense 3x3 conv weights into Winograd F(2x2, 3x3) frequency-major layout:
+ * Transform packed dense 3x3 conv weights into linear wave-group Winograd F(2x2, 3x3) layout:
  *   [0 .. cOutV4): biases (vec4)
- *   [cOutV4 .. cOutV4 + 16 * cInV4 * cOutV4 * 4): U[freq][z][p][col0..3] (mat4x4)
+ *   [cOutV4 .. cOutV4 + 16 * cInV4 * cOutV4 * 4): U[wave][pGroup][z][fk][pi][col0..3] (mat4x4)
  *   [end .. end + cOutV4): optional PReLU slopes (vec4)
+ *
+ * Each wave's z-loop reads strictly contiguous memory (zero stride jumps across fk or z),
+ * maximizing scalar L1 cache utilization on GPU wave64/warp broadcast loads.
  */
-function packWinogradF23Params(slice, cInV4, cOutV4, preluSlopes, useF16) {
+function packWinogradF23Params(slice, cInV4, cOutV4, preluSlopes, useF16, pBlk = cOutV4) {
   let src;
   if (useF16) {
     const u16 = new Uint16Array(slice.buffer, slice.byteOffset, slice.byteLength / 2);
@@ -110,13 +113,22 @@ function packWinogradF23Params(slice, cInV4, cOutV4, preluSlopes, useF16) {
   f32Out.set(src.subarray(0, biasFloats), 0);
 
   // Transform each (p, z, ci, co) 3x3 filter g -> U = G * g * G^T
-  // Source layout: biasFloats + (((p * cInV4 + z) * 9 + ky * 3 + kx) * 16 + ci * 4 + co)
-  // Dest layout:   biasFloats + (((freq * cInV4 + z) * cOutV4 + p) * 16 + ci * 4 + co)
-  const strideFreq = cInV4 * cOutV4 * 16;
+  // Source layout: biasFloats + (((p * cInV4 + z) * 9 + ky * 3 + kx) * 16 + lane)
+  // Dest layout:   biasFloats + (((wave * gz + pGroup) * cInV4 + z) * 4 * pBlk + fk * pBlk + pi) * 16 + lane
+  const gz = cOutV4 / pBlk;
+  const zStride = 4 * pBlk * 16;
+  const wgStride = cInV4 * zStride;
+  const fkStride = pBlk * 16;
+
   for (let p = 0; p < cOutV4; p++) {
+    const pGroup = Math.floor(p / pBlk);
+    const pi = p - pGroup * pBlk;
     for (let z = 0; z < cInV4; z++) {
       const srcBase = biasFloats + (p * cInV4 + z) * 144;
-      const dstZP = biasFloats + (z * cOutV4 + p) * 16;
+      const baseW0 = biasFloats + (pGroup * cInV4 + z) * zStride + pi * 16;
+      const baseW1 = baseW0 + gz * wgStride;
+      const baseW2 = baseW1 + gz * wgStride;
+      const baseW3 = baseW2 + gz * wgStride;
       for (let lane = 0; lane < 16; lane++) {
         const g00 = src[srcBase + 0 * 16 + lane];
         const g01 = src[srcBase + 1 * 16 + lane];
@@ -142,27 +154,30 @@ function packWinogradF23Params(slice, cInV4, cOutV4, preluSlopes, useF16) {
         const t31 = g21;
         const t32 = g22;
 
-        // U = T * G^T (4x4)
-        const d = dstZP + lane;
-        f32Out[d + 0 * strideFreq] = t00;
-        f32Out[d + 1 * strideFreq] = 0.5 * (t00 + t01 + t02);
-        f32Out[d + 2 * strideFreq] = 0.5 * (t00 - t01 + t02);
-        f32Out[d + 3 * strideFreq] = t02;
+        // U = T * G^T (4x4), stored contiguously per (wave, pGroup, z, fk, pi)
+        const d0 = baseW0 + lane;
+        f32Out[d0 + 0 * fkStride] = t00;
+        f32Out[d0 + 1 * fkStride] = 0.5 * (t00 + t01 + t02);
+        f32Out[d0 + 2 * fkStride] = 0.5 * (t00 - t01 + t02);
+        f32Out[d0 + 3 * fkStride] = t02;
 
-        f32Out[d + 4 * strideFreq] = t10;
-        f32Out[d + 5 * strideFreq] = 0.5 * (t10 + t11 + t12);
-        f32Out[d + 6 * strideFreq] = 0.5 * (t10 - t11 + t12);
-        f32Out[d + 7 * strideFreq] = t12;
+        const d1 = baseW1 + lane;
+        f32Out[d1 + 0 * fkStride] = t10;
+        f32Out[d1 + 1 * fkStride] = 0.5 * (t10 + t11 + t12);
+        f32Out[d1 + 2 * fkStride] = 0.5 * (t10 - t11 + t12);
+        f32Out[d1 + 3 * fkStride] = t12;
 
-        f32Out[d + 8 * strideFreq] = t20;
-        f32Out[d + 9 * strideFreq] = 0.5 * (t20 + t21 + t22);
-        f32Out[d + 10 * strideFreq] = 0.5 * (t20 - t21 + t22);
-        f32Out[d + 11 * strideFreq] = t22;
+        const d2 = baseW2 + lane;
+        f32Out[d2 + 0 * fkStride] = t20;
+        f32Out[d2 + 1 * fkStride] = 0.5 * (t20 + t21 + t22);
+        f32Out[d2 + 2 * fkStride] = 0.5 * (t20 - t21 + t22);
+        f32Out[d2 + 3 * fkStride] = t22;
 
-        f32Out[d + 12 * strideFreq] = t30;
-        f32Out[d + 13 * strideFreq] = 0.5 * (t30 + t31 + t32);
-        f32Out[d + 14 * strideFreq] = 0.5 * (t30 - t31 + t32);
-        f32Out[d + 15 * strideFreq] = t32;
+        const d3 = baseW3 + lane;
+        f32Out[d3 + 0 * fkStride] = t30;
+        f32Out[d3 + 1 * fkStride] = 0.5 * (t30 + t31 + t32);
+        f32Out[d3 + 2 * fkStride] = 0.5 * (t30 - t31 + t32);
+        f32Out[d3 + 3 * fkStride] = t32;
       }
     }
   }
@@ -402,7 +417,8 @@ export class WebGPUUpscaler {
           maxWorkgroupStorageBytes: maxWgStorage,
         });
         if (dispatchCfg.winograd) {
-          packed = packWinogradF23Params(slice, cInV4, cOutV4, null, wantF16);
+          const passPBlk = !wantF16 && cOutV4 === 12 ? 4 : cOutV4;
+          packed = packWinogradF23Params(slice, cInV4, cOutV4, null, wantF16, passPBlk);
           const key = `d2sWino23:${layer.c_in}:${modelScale}:${manifest.input_skip}:${skipMode}:${!hasMixGlobal}:${wantF16}:${useSubgroups}:${maxWgStorage >= 32768}`;
           entrySpec = {
             pipeline: getOrCompile(key, hasMixGlobal ? pLayouts.d2s5 : pLayouts.d2s6, () =>
@@ -440,7 +456,7 @@ export class WebGPUUpscaler {
         const resAdd = Boolean(layer.residual_add) || fuseMixSkip;
         dispatchCfg = denseDispatchConfig({ cInV4, cOutV4, useF16: wantF16 });
         if (dispatchCfg.winograd) {
-          packed = packWinogradF23Params(slice, cInV4, cOutV4, hasPrelu ? layer.prelu_slopes : null, wantF16);
+          packed = packWinogradF23Params(slice, cInV4, cOutV4, hasPrelu ? layer.prelu_slopes : null, wantF16, dispatchCfg.pBlk);
           const key = `wino23:${layer.c_in}:${layer.c_out}:${layer.activation}:${hasPrelu}:${manifest.leaky_slope}:${resAdd}:${wantF16}:${useSubgroups}:${maxWgStorage >= 32768}`;
           entrySpec = {
             pipeline: getOrCompile(key, resAdd ? pLayouts.conv5 : pLayouts.conv4, () =>
