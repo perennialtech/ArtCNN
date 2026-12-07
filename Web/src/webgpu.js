@@ -800,6 +800,8 @@ export class WebGPUUpscaler {
     }
     this._presentSrcTex?.destroy();
     this._presentUpTex?.destroy();
+    this._presentSrcTex = null;
+    this._presentUpTex = null;
     this._presentSrcTex = this.device.createTexture({
       size: [srcW, srcH, 1],
       format: "rgba8unorm",
@@ -895,7 +897,7 @@ export class WebGPUUpscaler {
   }
 
   presentOnly(canvas, split = 0) {
-    if (!this._presentSrcTex || !this._presentUpTex) return;
+    if (this._destroyed || !this._presentSrcTex || !this._presentUpTex) return;
     let ctx = this._canvasContexts.get(canvas);
     const format = navigator.gpu.getPreferredCanvasFormat();
     if (!ctx) {
@@ -955,6 +957,8 @@ export class WebGPUUpscaler {
     this._releaseBuffers();
     this._presentSrcTex?.destroy();
     this._presentUpTex?.destroy();
+    this._presentSrcTex = null;
+    this._presentUpTex = null;
     this._bufToTexUniform?.destroy();
     for (const buf of this._weightBuffers) buf.destroy();
     this._presentUniform.destroy();

@@ -168,11 +168,13 @@ try {
     };
   }
   const device = await adapter.requestDevice(Object.keys(deviceDesc).length ? deviceDesc : undefined);
+  const uncapturedErrors = [];
+  device.addEventListener("uncapturederror", (e) => uncapturedErrors.push(e.error?.message || String(e.error)));
 
-  // 1. CPU vs WebGPU parity on 64x48 (tiled with tileSize=32, overlap=12) for all 4 C3F8 variants
+  // 1. CPU vs WebGPU parity on 64x48 (tiled with tileSize=32, overlap=12) for C3F8 variants + C4F32 2x Catmull-Rom (Winograd D2S)
   const pw = 64, ph = 48;
   const pImg = makePatternRgba(pw, ph);
-  for (const spec of MODELS.slice(0, 4)) {
+  for (const spec of [...MODELS.slice(0, 4), MODELS[5]]) {
     const modelF32 = await loadModel("/bundles/" + spec.id + ".json", { precision: "f32" });
     const cpu = new CpuUpscaler(modelF32);
     const gpuF32 = await WebGPUUpscaler.create(modelF32, { device });
@@ -406,11 +408,26 @@ try {
       if (!rejectedBadScale) {
         throw new Error("renderToCanvas failed to reject unsupported scale=3");
       }
+      // Mid-strip abort + immediate ring-buffer reuse check
+      const ac = new AbortController();
+      let aborted = false;
+      try {
+        await gpuCanvas.upscaleRgba(img512, 512, 512, { scale: 2, tileSize: 128, signal: ac.signal, onProgress: () => ac.abort() });
+      } catch (e) {
+        aborted = e?.name === "AbortError";
+      }
+      if (!aborted) throw new Error("Expected AbortError on mid-strip abort");
+      const afterAbort = await gpuCanvas.upscaleRgba(pImg, pw, ph, { scale: 2, tileSize: 32, overlap: 12 });
+      if (afterAbort.length !== pw * 2 * ph * 2 * 4) throw new Error("Post-abort reuse returned wrong size");
       gpuCanvas.destroy();
-      report.edgeCases.push({ name: "renderToCanvas aligned+unaligned+badScale", maxDiffF32: 0, maxDiffF16: 0 });
+      report.edgeCases.push({ name: "renderToCanvas + mid-strip abort reuse", maxDiffF32: 0, maxDiffF16: 0 });
     }
   }
 
+  await device.queue.onSubmittedWorkDone();
+  if (uncapturedErrors.length) {
+    throw new Error("WebGPU uncaptured errors: " + uncapturedErrors.join("; "));
+  }
   device.destroy();
   report.ok = true;
 } catch (err) {
