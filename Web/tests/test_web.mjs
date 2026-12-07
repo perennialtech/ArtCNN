@@ -116,7 +116,7 @@ test("WGSL shader builders emit valid f32/f16 shaders for scale 2/4 and bilinear
     assert.match(sIn, /var<storage, read> srcBuf: array<u32>/);
     assert.match(sIn, /unpack4x8unorm/);
     assert.match(sDense, /var<storage, read> resBuf:/);
-    assert.match(sDense, /resBuf\[0u \* planeStride \+ outPix\]/);
+    assert.match(sDense, /acc \+= resBuf\[p \* planeStride \+ outPix\];/);
     assert.match(sWino, /var<workgroup> lds:/);
     assert.match(sWino, /var<storage, read> resBuf:/);
     assert.doesNotMatch(sWino, /enable subgroups;/);

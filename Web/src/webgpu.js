@@ -287,12 +287,12 @@ export class WebGPUUpscaler {
     const pipelineCache = new Map();
     const layerEntries = [];
 
-    const compile = (key, layout, buildCode) => {
-      let p = pipelineCache.get(key);
+    const compile = (layout, code) => {
+      let p = pipelineCache.get(code);
       if (!p) {
-        const module = device.createShaderModule({ code: buildCode() });
+        const module = device.createShaderModule({ code });
         p = device.createComputePipelineAsync({ layout, compute: { module, entryPoint: "main" } });
-        pipelineCache.set(key, p);
+        pipelineCache.set(code, p);
       }
       return p;
     };
@@ -311,41 +311,37 @@ export class WebGPUUpscaler {
       if (layer.role === "entry") {
         dispatch = { outTileX: WG_X, outTileY: WG_Y, gz: 1, winograd: false };
         packed = packLayerParams(slice, slopes, wantF16);
-        const key = `in3:${layer.c_out}:${layer.activation}:${Boolean(slopes)}:${manifest.leaky_slope}:${wantF16}`;
-        pipeline = compile(key, pLayouts.conv4, () =>
+        pipeline = compile(
+          pLayouts.conv4,
           buildConvIn3Shader({ cOutV4, activation: layer.activation, leakySlope: manifest.leaky_slope, preluSlopes: slopes, useF16: wantF16 }),
         );
       } else if (layer.role === "features_d2s") {
         dispatch = d2sDispatchConfig({ cInV4, scale: modelScale, skipMode, useF16: wantF16, maxWorkgroupStorageBytes: maxWgStorage });
         const d2sLayout = hasMixGlobal ? pLayouts.d2s5 : pLayouts.d2s6;
         const baseOpts = { cInV4, scale: modelScale, inputSkip: manifest.input_skip, skipMode, fuseSkip: !hasMixGlobal, useF16: wantF16 };
-        if (dispatch.winograd) {
-          packed = packWinogradF23Params(slice, cInV4, cOutV4, null, wantF16, cOutV4);
-          const key = `d2sWino23:${layer.c_in}:${modelScale}:${manifest.input_skip}:${skipMode}:${!hasMixGlobal}:${wantF16}:${useSubgroups}:${maxWgStorage >= 32768}`;
-          pipeline = compile(key, d2sLayout, () =>
-            buildFinalD2SWinogradF23Shader({ ...baseOpts, useSubgroups, maxWorkgroupStorageBytes: maxWgStorage }),
-          );
-        } else {
-          packed = packLayerParams(slice, null, wantF16);
-          const key = `d2s:${layer.c_in}:${modelScale}:${manifest.input_skip}:${skipMode}:${!hasMixGlobal}:${wantF16}`;
-          pipeline = compile(key, d2sLayout, () => buildFinalD2SRgbOutShader(baseOpts));
-        }
+        packed = dispatch.winograd
+          ? packWinogradF23Params(slice, cInV4, cOutV4, null, wantF16, cOutV4)
+          : packLayerParams(slice, null, wantF16);
+        pipeline = compile(
+          d2sLayout,
+          dispatch.winograd
+            ? buildFinalD2SWinogradF23Shader({ ...baseOpts, useSubgroups, maxWorkgroupStorageBytes: maxWgStorage })
+            : buildFinalD2SRgbOutShader(baseOpts),
+        );
       } else {
         const residualAdd = Boolean(layer.residual_add) || layer.role === "mix_global";
         dispatch = denseDispatchConfig({ cInV4, cOutV4, useF16: wantF16 });
         const convLayout = residualAdd ? pLayouts.conv5 : pLayouts.conv4;
         const baseOpts = { cInV4, cOutV4, activation: layer.activation, leakySlope: manifest.leaky_slope, preluSlopes: slopes, residualAdd, useF16: wantF16 };
-        if (dispatch.winograd) {
-          packed = packWinogradF23Params(slice, cInV4, cOutV4, slopes, wantF16, dispatch.pBlk);
-          const key = `wino23:${layer.c_in}:${layer.c_out}:${layer.activation}:${Boolean(slopes)}:${manifest.leaky_slope}:${residualAdd}:${wantF16}:${useSubgroups}:${maxWgStorage >= 32768}`;
-          pipeline = compile(key, convLayout, () =>
-            buildConvWinogradF23Shader({ ...baseOpts, useSubgroups, maxWorkgroupStorageBytes: maxWgStorage }),
-          );
-        } else {
-          packed = packLayerParams(slice, slopes, wantF16);
-          const key = `dense:${layer.c_in}:${layer.c_out}:${layer.activation}:${Boolean(slopes)}:${manifest.leaky_slope}:${residualAdd}:${wantF16}`;
-          pipeline = compile(key, convLayout, () => buildConvDenseShader(baseOpts));
-        }
+        packed = dispatch.winograd
+          ? packWinogradF23Params(slice, cInV4, cOutV4, slopes, wantF16, dispatch.pBlk)
+          : packLayerParams(slice, slopes, wantF16);
+        pipeline = compile(
+          convLayout,
+          dispatch.winograd
+            ? buildConvWinogradF23Shader({ ...baseOpts, useSubgroups, maxWorkgroupStorageBytes: maxWgStorage })
+            : buildConvDenseShader(baseOpts),
+        );
       }
 
       const buf = device.createBuffer({ size: packed.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -396,6 +392,16 @@ export class WebGPUUpscaler {
     this._invalidateBindGroups();
   }
 
+  _makeBindGroup(layout, ...buffers) {
+    return this.device.createBindGroup({
+      layout,
+      entries: [
+        { binding: 0, resource: { buffer: this._uniformBuf, offset: 0, size: 48 } },
+        ...buffers.map((buffer, i) => ({ binding: i + 1, resource: { buffer } })),
+      ],
+    });
+  }
+
   _ensureScratch(maxTilePixels) {
     const featBytes = maxTilePixels * (this.model.manifest.filters / 4) * (this._useF16 ? 8 : 16);
     if (!this._scratch || this._scratch.featBytes < featBytes) {
@@ -411,20 +417,13 @@ export class WebGPUUpscaler {
       const { skipBuf, bufA, bufB, bufC } = this._scratch;
       const layers = this.model.manifest.layers;
       const midBindGroups = new Array(layers.length).fill(null);
-      const uEntry = { binding: 0, resource: { buffer: this._uniformBuf, offset: 0, size: 48 } };
       let curBuf = skipBuf;
       let resAnchor = skipBuf;
 
-      const makeDenseBg = (idx, inBuf, outBuf, resBuf) => {
-        const entries = [
-          uEntry,
-          { binding: 1, resource: { buffer: inBuf } },
-          { binding: 2, resource: { buffer: this._weightBuffers[idx] } },
-          { binding: 3, resource: { buffer: outBuf } },
-        ];
-        if (resBuf) entries.push({ binding: 4, resource: { buffer: resBuf } });
-        return this.device.createBindGroup({ layout: resBuf ? this._layouts.conv5 : this._layouts.conv4, entries });
-      };
+      const makeDenseBg = (idx, inBuf, outBuf, resBuf) =>
+        resBuf
+          ? this._makeBindGroup(this._layouts.conv5, inBuf, this._weightBuffers[idx], outBuf, resBuf)
+          : this._makeBindGroup(this._layouts.conv4, inBuf, this._weightBuffers[idx], outBuf);
 
       for (let i = 0; i < layers.length; i++) {
         const role = layers[i].role;
@@ -457,15 +456,7 @@ export class WebGPUUpscaler {
 
   _getEntryBindGroup(srcBuf) {
     if (this._entryBindGroup && this._entryBindKey === srcBuf) return this._entryBindGroup;
-    this._entryBindGroup = this.device.createBindGroup({
-      layout: this._layouts.conv4,
-      entries: [
-        { binding: 0, resource: { buffer: this._uniformBuf, offset: 0, size: 48 } },
-        { binding: 1, resource: { buffer: srcBuf } },
-        { binding: 2, resource: { buffer: this._weightBuffers[0] } },
-        { binding: 3, resource: { buffer: this._scratch.skipBuf } },
-      ],
-    });
+    this._entryBindGroup = this._makeBindGroup(this._layouts.conv4, srcBuf, this._weightBuffers[0], this._scratch.skipBuf);
     this._entryBindKey = srcBuf;
     return this._entryBindGroup;
   }
@@ -474,19 +465,10 @@ export class WebGPUUpscaler {
     if (this._d2sBindGroup && this._d2sBindKey?.src === srcBuf && this._d2sBindKey?.out === outBuf) {
       return this._d2sBindGroup;
     }
-    const lastIdx = this.model.manifest.layers.length - 1;
-    const entries = [
-      { binding: 0, resource: { buffer: this._uniformBuf, offset: 0, size: 48 } },
-      { binding: 1, resource: { buffer: this._scratch.finalInBuf } },
-      { binding: 2, resource: { buffer: this._weightBuffers[lastIdx] } },
-      { binding: 3, resource: { buffer: srcBuf } },
-      { binding: 4, resource: { buffer: outBuf } },
-    ];
-    if (!this._hasMixGlobal) entries.push({ binding: 5, resource: { buffer: this._scratch.skipBuf } });
-    this._d2sBindGroup = this.device.createBindGroup({
-      layout: this._hasMixGlobal ? this._layouts.d2s5 : this._layouts.d2s6,
-      entries,
-    });
+    const wBuf = this._weightBuffers[this.model.manifest.layers.length - 1];
+    const bufs = [this._scratch.finalInBuf, wBuf, srcBuf, outBuf];
+    if (!this._hasMixGlobal) bufs.push(this._scratch.skipBuf);
+    this._d2sBindGroup = this._makeBindGroup(this._hasMixGlobal ? this._layouts.d2s5 : this._layouts.d2s6, ...bufs);
     this._d2sBindKey = { src: srcBuf, out: outBuf };
     return this._d2sBindGroup;
   }
@@ -751,15 +733,10 @@ export class WebGPUUpscaler {
         onProgress: undefined,
       });
       const tOutW = t.srcW * modelScale;
-      const vx = t.validX * modelScale;
-      const vy = t.validY * modelScale;
-      const vw = t.validW * modelScale;
-      const vh = t.validH * modelScale;
-      const dx = t.dstX * modelScale;
-      const dy = t.dstY * modelScale;
-      for (let y = 0; y < vh; y++) {
-        const srcOff = ((vy + y) * tOutW + vx) * 4;
-        out.set(tileOut.subarray(srcOff, srcOff + vw * 4), ((dy + y) * outW + dx) * 4);
+      const rowBytes = t.validW * modelScale * 4;
+      for (let y = 0; y < t.validH * modelScale; y++) {
+        const srcOff = ((t.validY * modelScale + y) * tOutW + t.validX * modelScale) * 4;
+        out.set(tileOut.subarray(srcOff, srcOff + rowBytes), ((t.dstY * modelScale + y) * outW + t.dstX * modelScale) * 4);
       }
       options.onProgress?.(progressOffset + ((i + 1) / tiles.length) * progressSpan);
     }

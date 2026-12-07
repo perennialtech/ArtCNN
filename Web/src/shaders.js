@@ -548,56 +548,8 @@ export function buildConvDenseShader({
   const hasPrelu = activation === "prelu" && Boolean(preluSlopes);
   const preluOff = cOutV4 + cOutV4 * cInV4 * 36;
   const resBinding = residualAdd ? `@group(0) @binding(4) var<storage, read> resBuf: array<${t.V4}>;\n` : "";
-
-  let computeBody;
-  if (cOutV4 <= 4) {
-    const accDecls = [];
-    const storeLines = [];
-    for (let p = 0; p < cOutV4; p++) {
-      accDecls.push(`  var acc${p} = params[${p}];`);
-      const act = activationExpr(`acc${p}`, activation, leakySlope, t, hasPrelu ? `params[${preluOff + p}u]` : null);
-      if (residualAdd) storeLines.push(`  acc${p} += resBuf[${p}u * planeStride + outPix];`);
-      storeLines.push(`  outBuf[${p}u * planeStride + outPix] = ${act};`);
-    }
-    const macLines = [];
-    for (let ky = 0; ky < 3; ky++) {
-      for (let kx = 0; kx < 3; kx++) {
-        const kOff = (ky * 3 + kx) * 4;
-        macLines.push(`    { let v = tile[zTile + (lid.y + ${ky}u) * TILE_W + lid.x + ${kx}u];`);
-        for (let p = 0; p < cOutV4; p++) {
-          const pOff = cOutV4 + p * cInV4 * 36;
-          macLines.push(`      let m${p} = ${pOff}u + zOff + ${kOff}u; acc${p} += ${t.M4}(params[m${p}], params[m${p} + 1u], params[m${p} + 2u], params[m${p} + 3u]) * v;`);
-        }
-        macLines.push(`    }`);
-      }
-    }
-    computeBody = `${accDecls.join("\n")}
-  for (var z = 0u; z < C_IN_V4; z++) {
-    let zTile = z * TILE_AREA;
-    let zOff = z * 36u;
-${macLines.join("\n")}
-  }
-${storeLines.join("\n")}`;
-  } else {
-    const act = activationExpr("acc", activation, leakySlope, t, hasPrelu ? `params[${preluOff}u + p]` : null);
-    const resAddStmt = residualAdd ? `    acc += resBuf[p * planeStride + outPix];\n` : "";
-    computeBody = `  for (var p = 0u; p < C_OUT_V4; p++) {
-    var acc = params[p];
-    let pBase = C_OUT_V4 + p * C_IN_V4 * 36u;
-    for (var z = 0u; z < C_IN_V4; z++) {
-      let zTile = z * TILE_AREA;
-      let zBase = pBase + z * 36u;
-      for (var ky = 0u; ky < 3u; ky++) {
-        let rowBase = zTile + (lid.y + ky) * TILE_W + lid.x;
-        for (var kx = 0u; kx < 3u; kx++) {
-          let mOff = zBase + (ky * 3u + kx) * 4u;
-          acc += ${t.M4}(params[mOff], params[mOff + 1u], params[mOff + 2u], params[mOff + 3u]) * tile[rowBase + kx];
-        }
-      }
-    }
-${resAddStmt}    outBuf[p * planeStride + outPix] = ${act};
-  }`;
-  }
+  const act = activationExpr("acc", activation, leakySlope, t, hasPrelu ? `params[${preluOff}u + p]` : null);
+  const resAddStmt = residualAdd ? `    acc += resBuf[p * planeStride + outPix];\n` : "";
 
   return /* wgsl */ `${t.enable}
 ${TILE_PARAMS_STRUCT}
@@ -639,7 +591,22 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation
   if (gid.x >= u.actW || gid.y >= u.actH) { return; }
 
   let outPix = (u.actY + gid.y) * u.tileW + (u.actX + gid.x);
-${computeBody}
+  for (var p = 0u; p < C_OUT_V4; p++) {
+    var acc = params[p];
+    let pBase = C_OUT_V4 + p * C_IN_V4 * 36u;
+    for (var z = 0u; z < C_IN_V4; z++) {
+      let zTile = z * TILE_AREA;
+      let zBase = pBase + z * 36u;
+      for (var ky = 0u; ky < 3u; ky++) {
+        let rowBase = zTile + (lid.y + ky) * TILE_W + lid.x;
+        for (var kx = 0u; kx < 3u; kx++) {
+          let mOff = zBase + (ky * 3u + kx) * 4u;
+          acc += ${t.M4}(params[mOff], params[mOff + 1u], params[mOff + 2u], params[mOff + 3u]) * tile[rowBase + kx];
+        }
+      }
+    }
+${resAddStmt}    outBuf[p * planeStride + outPix] = ${act};
+  }
 }
 `;
 }
