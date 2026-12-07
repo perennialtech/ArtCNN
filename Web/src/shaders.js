@@ -178,9 +178,24 @@ export function buildConvWinogradF23Shader({
     ? `@group(0) @binding(4) var<storage, read> resBuf: array<${t.V4}>;\n`
     : "";
   const enableHeader = `${t.enable}${useSubgroups ? "enable subgroups;\n" : ""}`;
-  // Safe because workgroup_size.x == 64 >= subgroupMaxSize (verified by caller):
-  // every subgroup lies strictly within a single lid.y row, promoting wave & weight addresses to SGPRs.
-  const waveExpr = useSubgroups ? "subgroupBroadcastFirst(lid.y)" : "lid.y";
+  // 1D @workgroup_size(256, 1, 1) with subgroup_id * subgroup_size + subgroup_invocation_id
+  // is a WGSL-spec-guaranteed bijection on 0..255 for all power-of-2 subgroup sizes <= 64
+  // (including 2D-tiled / quad-scheduled GPUs like Apple Metal), keeping wave strictly
+  // subgroup-uniform so compilers promote wave & weight addresses to SGPRs.
+  const entryParams = useSubgroups
+    ? `  @builtin(subgroup_id) sgId: u32,
+  @builtin(subgroup_size) sgSize: u32,
+  @builtin(subgroup_invocation_id) sgLane: u32,
+  @builtin(workgroup_id) wid: vec3<u32>,`
+    : `  @builtin(local_invocation_index) lidx: u32,
+  @builtin(workgroup_id) wid: vec3<u32>,`;
+  const threadIndexSetup = useSubgroups
+    ? `  let sgBase = sgId * sgSize;
+  let lidx = sgBase + sgLane;
+  let wave = subgroupBroadcastFirst(sgBase >> 6u);
+  let lane = lidx & 63u;`
+    : `  let wave = lidx >> 6u;
+  let lane = lidx & 63u;`;
 
   const accDecls = [];
   for (let pi = 0; pi < pBlk; pi++) {
@@ -261,14 +276,11 @@ const Z_BLK: u32 = ${zBlk}u;
 ${resBinding}
 var<workgroup> lds: array<${t.V4}, ${ldsElems}>;
 
-@compute @workgroup_size(64, 4, 1)
+@compute @workgroup_size(256, 1, 1)
 fn main(
-  @builtin(local_invocation_id) lid: vec3<u32>,
-  @builtin(local_invocation_index) lidx: u32,
-  @builtin(workgroup_id) wid: vec3<u32>,
+${entryParams}
 ) {
-  let lane = lid.x;
-  let wave = ${waveExpr};
+${threadIndexSetup}
   let f0 = wave * 4u;
   let pBase = wid.z * ${pBlk}u;
 
@@ -931,7 +943,20 @@ export function buildFinalD2SWinogradF23Shader({
   const ldsElems = Math.max(zBlk * 324, p3Batch * 1024);
 
   const enableHeader = `${t.enable}${useSubgroups ? "enable subgroups;\n" : ""}`;
-  const waveExpr = useSubgroups ? "subgroupBroadcastFirst(lid.y)" : "lid.y";
+  const entryParams = useSubgroups
+    ? `  @builtin(subgroup_id) sgId: u32,
+  @builtin(subgroup_size) sgSize: u32,
+  @builtin(subgroup_invocation_id) sgLane: u32,
+  @builtin(workgroup_id) wid: vec3<u32>,`
+    : `  @builtin(local_invocation_index) lidx: u32,
+  @builtin(workgroup_id) wid: vec3<u32>,`;
+  const threadIndexSetup = useSubgroups
+    ? `  let sgBase = sgId * sgSize;
+  let lidx = sgBase + sgLane;
+  let wave = subgroupBroadcastFirst(sgBase >> 6u);
+  let lane = lidx & 63u;`
+    : `  let wave = lidx >> 6u;
+  let lane = lidx & 63u;`;
   const skipExpr = inputSkip ? " + baseRgba.rgb" : "";
   const cast3 = useF16
     ? "vec3<f32>(f32(rVal), f32(gVal), f32(bVal))"
@@ -1088,14 +1113,11 @@ fn packOut(rVal: ${t.F}, gVal: ${t.F}, bVal: ${t.F}, baseRgba: vec4<f32>) -> u32
   return pack4x8unorm(vec4<f32>(rgbOut, aOut));
 }
 
-@compute @workgroup_size(64, 4, 1)
+@compute @workgroup_size(256, 1, 1)
 fn main(
-  @builtin(local_invocation_id) lid: vec3<u32>,
-  @builtin(local_invocation_index) lidx: u32,
-  @builtin(workgroup_id) wid: vec3<u32>,
+${entryParams}
 ) {
-  let lane = lid.x;
-  let wave = ${waveExpr};
+${threadIndexSetup}
   let f0 = wave * 4u;
 
   let parX = i32((u.srcX + u.actX) & 1u);

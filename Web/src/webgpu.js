@@ -62,7 +62,7 @@ function float32ToFloat16Bits(val) {
     return sign | half;
   }
   if (exp >= 31) {
-    return sign | 0x7c00 | (frac ? 0x0200 : 0);
+    return sign | 0x7c00 | (exp === 143 && frac ? 0x0200 : 0);
   }
   const round = frac + 0x00000fff + ((frac >> 13) & 1);
   return sign | ((exp << 10) + (round >> 13));
@@ -251,6 +251,31 @@ function createComputeBindGroupLayouts(device) {
   };
 }
 
+const _subgroupIdSupportCache = new WeakMap();
+
+async function supportsSubgroupId(device) {
+  let cached = _subgroupIdSupportCache.get(device);
+  if (cached !== undefined) return cached;
+  let ok = false;
+  try {
+    device.pushErrorScope("validation");
+    const mod = device.createShaderModule({
+      code: `enable subgroups;
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(subgroup_id) sgId: u32, @builtin(subgroup_size) sgSize: u32, @builtin(subgroup_invocation_id) sgLane: u32) {
+  let _v = sgId * sgSize + sgLane;
+}`,
+    });
+    const info = await mod.getCompilationInfo();
+    const err = await device.popErrorScope();
+    ok = !err && !info.messages.some((m) => m.type === "error");
+  } catch {
+    ok = false;
+  }
+  _subgroupIdSupportCache.set(device, ok);
+  return ok;
+}
+
 export class WebGPUUpscaler {
   constructor(device, model, pipelines, weightBuffers, layouts, hasMixGlobal, useF16) {
     this.backend = "webgpu";
@@ -350,7 +375,8 @@ export class WebGPUUpscaler {
 
     const subgroupMax =
       device.adapterInfo?.subgroupMaxSize ?? adapterSubgroupMax ?? options.subgroupMaxSize ?? Infinity;
-    const useSubgroups = device.features.has("subgroups") && subgroupMax <= 64;
+    const useSubgroups =
+      device.features.has("subgroups") && subgroupMax <= 64 && (await supportsSubgroupId(device));
     const maxWgStorage = device.limits?.maxComputeWorkgroupStorageSize || 16384;
 
     const { manifest, weights } = model;
@@ -780,9 +806,13 @@ export class WebGPUUpscaler {
         const job = inFlight[slotIdx];
         inFlight[slotIdx] = null;
         await job.mapPromise;
-        const mapped = new Uint8Array(job.rb.getMappedRange(0, job.strip.byteLen));
-        out.set(mapped, job.strip.byteOff);
-        job.rb.unmap();
+        try {
+          if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+          const mapped = new Uint8Array(job.rb.getMappedRange(0, job.strip.byteLen));
+          out.set(mapped, job.strip.byteOff);
+        } finally {
+          job.rb.unmap();
+        }
         options.onProgress?.(progressOffset + ((s + 1) / strips.length) * progressSpan);
         const nextIdx = s + ringSize;
         if (nextIdx < strips.length) {
@@ -924,9 +954,11 @@ export class WebGPUUpscaler {
     this.device.queue.submit([encoder.finish()]);
 
     await readbackBuf.mapAsync(GPUMapMode.READ, 0, outBytes);
-    const out = new Uint8ClampedArray(readbackBuf.getMappedRange(0, outBytes).slice(0));
-    readbackBuf.unmap();
-    return out;
+    try {
+      return new Uint8ClampedArray(readbackBuf.getMappedRange(0, outBytes).slice(0));
+    } finally {
+      readbackBuf.unmap();
+    }
   }
 
   async _upscaleSinglePass(srcBytes, width, height, options = {}, progressOffset = 0, progressSpan = 1) {
@@ -983,8 +1015,12 @@ export class WebGPUUpscaler {
 
       options.onProgress?.(progressOffset + 0.5 * progressSpan);
       await readbackBuf.mapAsync(GPUMapMode.READ, 0, outByteLen);
-      const out = new Uint8ClampedArray(readbackBuf.getMappedRange(0, outByteLen).slice(0));
-      readbackBuf.unmap();
+      let out;
+      try {
+        out = new Uint8ClampedArray(readbackBuf.getMappedRange(0, outByteLen).slice(0));
+      } finally {
+        readbackBuf.unmap();
+      }
       options.onProgress?.(progressOffset + progressSpan);
       return out;
     }
@@ -1076,8 +1112,12 @@ export class WebGPUUpscaler {
 
       options.onProgress?.(0.5);
       await readbackBuf.mapAsync(GPUMapMode.READ, 0, outBytes);
-      const out = new Uint8ClampedArray(readbackBuf.getMappedRange(0, outBytes).slice(0));
-      readbackBuf.unmap();
+      let out;
+      try {
+        out = new Uint8ClampedArray(readbackBuf.getMappedRange(0, outBytes).slice(0));
+      } finally {
+        readbackBuf.unmap();
+      }
       options.onProgress?.(1);
       return out;
     }
@@ -1231,6 +1271,9 @@ export class WebGPUUpscaler {
       if (this._destroyed) throw new Error("Upscaler has been destroyed.");
       const modelScale = this._modelScale;
       const scale = options.scale ?? modelScale;
+      if (scale !== modelScale && !(modelScale === 2 && scale === 4)) {
+        throw new Error(`Unsupported scale: ${scale} for ${modelScale}x model.`);
+      }
       const split = options.split ?? 0;
       const srcData = sourceToImageData(source);
       const { width, height } = srcData;

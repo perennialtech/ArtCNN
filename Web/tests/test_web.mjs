@@ -121,7 +121,8 @@ test("WGSL shader builders emit valid f32/f16 shaders for scale 2/4 and bilinear
     assert.match(sWino, /var<storage, read> resBuf:/);
     assert.doesNotMatch(sWino, /enable subgroups;/);
     assert.match(sWinoSub, /enable subgroups;/);
-    assert.match(sWinoSub, /subgroupBroadcastFirst\(lid\.y\)/);
+    assert.match(sWinoSub, /@builtin\(subgroup_id\)/);
+    assert.match(sWinoSub, /subgroupBroadcastFirst\(sgBase >> 6u\)/);
     assert.match(sD2SWino, /array<vec2<u32>>/);
     assert.match(sD2SWino, /pack4x8unorm/);
     if (useF16) {

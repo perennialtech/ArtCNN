@@ -277,6 +277,12 @@ try {
         const full = await gpu.upscaleRgba(img512, 512, 512, { scale, tileSize: 512 });
         const stitched = await gpu.upscaleRgba(img512, 512, 512, { scale, tileSize: 256 });
         report.tileStitch.push({ id: entry.id, precision: prec, maxDiff: maxAbsDiff(full, stitched) });
+
+        // Odd tileSize=31 vs full-frame 96x80 exercises parX=1/parY=1 across both dense & D2S Winograd
+        const oddTileImg = makePatternRgba(96, 80);
+        const full96 = await gpu.upscaleRgba(oddTileImg, 96, 80, { scale, tileSize: 128 });
+        const oddTiled96 = await gpu.upscaleRgba(oddTileImg, 96, 80, { scale, tileSize: 31 });
+        report.tileStitch.push({ id: entry.id + " (tileSize=31)", precision: prec, maxDiff: maxAbsDiff(full96, oddTiled96) });
         gpu.destroy();
       }
 
@@ -374,6 +380,35 @@ try {
       report.edgeCases.push({ name: "ArtCNN_R6F48_Clean no-subgroups 16KB fallback", maxDiffF32: d32, maxDiffF16: d16 });
     }
     noSubDevice.destroy();
+
+    // Zero-readback renderToCanvas runtime check (both 256B-aligned copyBufferToTexture and compute copy paths + invalid scale guard)
+    const c4Entry = catalog.models.find((m) => m.id === "ArtCNN_C4F32_Clean");
+    if (c4Entry) {
+      const mCanvas = await loadModel("/models/" + c4Entry.manifest, { precision: hasF16 ? "f16" : "f32" });
+      const gpuCanvas = await WebGPUUpscaler.create(mCanvas, { device });
+      const canvas = document.createElement("canvas");
+      const alignedSrc = new ImageData(makePatternRgba(64, 48), 64, 48);
+      const rAligned = await gpuCanvas.renderToCanvas(alignedSrc, canvas, { scale: 2, tileSize: 32, split: 0.25 });
+      if (rAligned.width !== 128 || rAligned.height !== 96 || canvas.width !== 128 || canvas.height !== 96) {
+        throw new Error("renderToCanvas aligned dimensions mismatch");
+      }
+      const unalignedSrc = new ImageData(makePatternRgba(73, 59), 73, 59);
+      const rUnaligned = await gpuCanvas.renderToCanvas(unalignedSrc, canvas, { scale: 2, tileSize: 32, split: 0 });
+      if (rUnaligned.width !== 146 || rUnaligned.height !== 118 || canvas.width !== 146 || canvas.height !== 118) {
+        throw new Error("renderToCanvas unaligned dimensions mismatch");
+      }
+      let rejectedBadScale = false;
+      try {
+        await gpuCanvas.renderToCanvas(alignedSrc, canvas, { scale: 3 });
+      } catch (e) {
+        rejectedBadScale = /Unsupported scale/.test(String(e?.message || e));
+      }
+      if (!rejectedBadScale) {
+        throw new Error("renderToCanvas failed to reject unsupported scale=3");
+      }
+      gpuCanvas.destroy();
+      report.edgeCases.push({ name: "renderToCanvas aligned+unaligned+badScale", maxDiffF32: 0, maxDiffF16: 0 });
+    }
   }
 
   device.destroy();
