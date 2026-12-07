@@ -144,6 +144,7 @@ try {
   if (!adapter) throw new Error("No WebGPU adapter available");
 
   const hasF16 = adapter.features.has("shader-f16");
+  const hasSubgroups = adapter.features.has("subgroups");
   report.adapter = {
     vendor: adapter.info?.vendor ?? "",
     architecture: adapter.info?.architecture ?? "",
@@ -151,11 +152,16 @@ try {
     description: adapter.info?.description ?? "",
     isFallbackAdapter: Boolean(adapter.isFallbackAdapter),
     shaderF16: hasF16,
+    subgroups: hasSubgroups,
+    subgroupMaxSize: adapter.info?.subgroupMaxSize ?? null,
     maxTextureDimension2D: adapter.limits.maxTextureDimension2D,
   };
 
+  const reqFeatures = [];
+  if (hasF16) reqFeatures.push("shader-f16");
+  if (hasSubgroups) reqFeatures.push("subgroups");
   const deviceDesc = {};
-  if (hasF16) deviceDesc.requiredFeatures = ["shader-f16"];
+  if (reqFeatures.length) deviceDesc.requiredFeatures = reqFeatures;
   if (adapter.limits?.maxComputeWorkgroupStorageSize > 16384) {
     deviceDesc.requiredLimits = {
       maxComputeWorkgroupStorageSize: Math.min(adapter.limits.maxComputeWorkgroupStorageSize, 32768),

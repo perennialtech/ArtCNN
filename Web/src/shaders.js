@@ -89,12 +89,22 @@ function catmullRomWeightsExact(t) {
  * Supported whenever cInV4 >= 4, cOutV4 >= 4, cOutV4 % 4 === 0, and (cOutV4 / 4) * 64 <= 256.
  */
 export function useWinogradF23({ cInV4, cOutV4 }) {
-  return cInV4 >= 4 && cOutV4 >= 4 && cOutV4 % 4 === 0 && cOutV4 <= 16;
+  return cInV4 >= 4 && cOutV4 >= 4 && cOutV4 % 4 === 0;
 }
 
-export function denseDispatchConfig({ cInV4, cOutV4 }) {
+export function denseDispatchConfig({ cInV4, cOutV4, useF16 }) {
   if (useWinogradF23({ cInV4, cOutV4 })) {
-    return { outTileX: 8, outTileY: 8, gz: 1, winograd: true };
+    // 4 waves (256 threads), each wave handles 4 frequencies x pBlk output vec4s:
+    // f16: pBlk=cOutV4 for cOutV4<=12 (C4F32: 8, R6F48: 12 -> gz=1, single inp load!)
+    // f32: pBlk=4 (16 vec4<f32>=64 VGPRs -> gz=2 for C4F32, gz=3 for R6F48)
+    const pBlk = useF16 ? (cOutV4 <= 12 ? cOutV4 : cOutV4 % 6 === 0 ? 6 : 4) : 4;
+    return {
+      outTileX: 16,
+      outTileY: 16,
+      pBlk,
+      gz: cOutV4 / pBlk,
+      winograd: true,
+    };
   }
   return { outTileX: WG_X, outTileY: WG_Y, gz: 1, winograd: false };
 }
@@ -108,13 +118,18 @@ export function d2sDispatchConfig() {
 }
 
 /**
- * Fused single-pass in-workgroup Winograd F(2x2, 3x3) convolution shader.
+ * Wave64-Uniform Single-Pass Winograd F(2x2, 3x3) Convolution Shader.
  *
- * Output per workgroup: 8x8 pixels = 16 Winograd 2x2 tiles (input patch 10x10 = 100 pixels).
- * Workgroup size: 64 * (C_OUT_V4 / 4) threads (128 for F=32, 192 for F=48, 256 for F=64).
- *   - Phase 1: Z-chunked cooperative load of 10x10 input + B^T d B into shared memory ldsV.
- *   - Phase 2: Register-blocked 4-tile x 4-output-vec4 GEMM per frequency (256 FMAs per 4 LDS + 4 weight loads).
- *   - Phase 3: Staged write of M to ldsV, cooperative A^T M A output transform + bias + residual + activation.
+ * Workgroup: (64, 4, 1) = 256 threads (4 wave64s on RDNA2 / 8 warps on NVIDIA).
+ *   - lid.x (0..63): 64 spatial 2x2 tiles covering a 16x16 output pixel block (18x18 input patch).
+ *   - lid.y (0..3): frequency row group `w` owning frequencies `w*4 .. w*4+3`!
+ *   - Phase 1 + 2 FUSED: Wave `w` reads ONLY the 2 rows of `ldsIn` needed for row `w` of B^T*d,
+ *     computes `v0..v3` in registers (ZERO ldsV, ZERO intermediate barrier!), and immediately
+ *     multiplies by `U[freq][z][p]` across all `pBlk` output channels.
+ *   - Every lane in a wave64 shares the exact same (wid.z, z, freq, p) -> 100% scalar-cache
+ *     broadcast weight loads!
+ *   - Phase 3 reuses the same shared memory (`lds`, <= 16 KB) for A^T*M*A with all 4 waves
+ *     cooperating on the 4 output subpixels (y00, y01, y10, y11).
  *
  * Weight buffer layout (`params`, array<vec4<F>>):
  *   [0 .. C_OUT_V4): biases
@@ -129,236 +144,196 @@ export function buildConvWinogradF23Shader({
   preluSlopes = null,
   residualAdd = false,
   useF16 = false,
+  useSubgroups = false,
+  maxWorkgroupStorageBytes = 16384,
 }) {
   const t = types(useF16);
-  const pGroups = cOutV4 / 4; // 1..4 (2 for F=32, 3 for F=48)
-  const wgThreads = 64 * pGroups; // 64, 128, 192, 256
-  const zBlk = Math.min(cInV4, useF16 ? 4 : 2);
-  const pStage = useF16 ? 4 : 2; // output vec4s transformed per Phase 3 stage (reuses ldsV)
-  const ldsInElems = zBlk * 100;
-  // ldsV holds max(16 freqs * zBlk * 16 tiles, pStage * 16 tiles * 17 padded freqs)
-  const ldsVElems = Math.max(16 * zBlk * 16, pStage * 16 * 17);
+  const { pBlk } = denseDispatchConfig({ cInV4, cOutV4, useF16 });
+  const vec4Bytes = useF16 ? 8 : 16;
+  const zBlk = Math.min(cInV4, maxWorkgroupStorageBytes >= 4 * 324 * vec4Bytes ? 4 : 2);
+  // Batch 2 output channels per Phase-3 barrier in f16 (16 KB LDS); keep b=1 in f32 (<= 20.7 KB LDS)
+  // so f32 retains 3 WGs/CU occupancy instead of dropping to 2 WGs/CU at 32 KB LDS.
+  const p3Batch = useF16 && pBlk % 2 === 0 && maxWorkgroupStorageBytes >= 2048 * vec4Bytes ? 2 : 1;
+  const ldsElems = Math.max(zBlk * 324, p3Batch * 1024);
   const hasPrelu = activation === "prelu" && Boolean(preluSlopes);
   const preluOff = cOutV4 + 16 * cInV4 * cOutV4 * 4;
   const resBinding = residualAdd
     ? `@group(0) @binding(4) var<storage, read> resBuf: array<${t.V4}>;\n`
     : "";
+  const enableHeader = `${t.enable}${useSubgroups ? "enable subgroups;\n" : ""}`;
+  // Safe because workgroup_size.x == 64 >= subgroupMaxSize (verified by caller):
+  // every subgroup lies strictly within a single lid.y row, promoting wave & weight addresses to SGPRs.
+  const waveExpr = useSubgroups ? "subgroupBroadcastFirst(lid.y)" : "lid.y";
 
-  const act00 = activationExpr("y00", activation, leakySlope, t, hasPrelu ? "slope" : null);
-  const act01 = activationExpr("y01", activation, leakySlope, t, hasPrelu ? "slope" : null);
-  const act10 = activationExpr("y10", activation, leakySlope, t, hasPrelu ? "slope" : null);
-  const act11 = activationExpr("y11", activation, leakySlope, t, hasPrelu ? "slope" : null);
-  const slopeLoad = hasPrelu ? `      let slope = params[${preluOff}u + pIdx];\n` : "";
-  const res00 = residualAdd ? `      y00 += resBuf[pPlane + pix00];\n` : "";
-  const res01 = residualAdd ? `        y01 += resBuf[pPlane + pix00 + 1u];\n` : "";
-  const res10 = residualAdd ? `        y10 += resBuf[pPlane + pix10];\n` : "";
-  const res11 = residualAdd ? `          y11 += resBuf[pPlane + pix10 + 1u];\n` : "";
-
-  // Accumulator declarations: m{pi}_{ti} for pi in 0..3, ti in 0..3
   const accDecls = [];
-  for (let pi = 0; pi < 4; pi++) {
+  for (let pi = 0; pi < pBlk; pi++) {
     accDecls.push(
-      `  var m${pi}_0 = ${t.zeroV4}; var m${pi}_1 = ${t.zeroV4}; var m${pi}_2 = ${t.zeroV4}; var m${pi}_3 = ${t.zeroV4};`,
+      `  var m0_${pi} = ${t.zeroV4}; var m1_${pi} = ${t.zeroV4}; var m2_${pi} = ${t.zeroV4}; var m3_${pi} = ${t.zeroV4};`,
     );
   }
 
-  // GEMM body inside zi loop: load 4 interleaved tiles (bank-conflict-free) x 4 contiguous mat4x4 weights
-  const gemmLines = [];
-  gemmLines.push(`      let vBase = (freq * Z_BLK + zi) * 16u;`);
-  gemmLines.push(`      let v0 = ldsV[vBase + tGroup];`);
-  gemmLines.push(`      let v1 = ldsV[vBase + tGroup + 4u];`);
-  gemmLines.push(`      let v2 = ldsV[vBase + tGroup + 8u];`);
-  gemmLines.push(`      let v3 = ldsV[vBase + tGroup + 12u];`);
-  gemmLines.push(`      let wBase = ${cOutV4}u + ((freq * C_IN_V4 + (z0 + zi)) * C_OUT_V4 + pBase) * 4u;`);
-  for (let pi = 0; pi < 4; pi++) {
-    const off = pi * 4;
-    gemmLines.push(`      {
-        let w = ${t.M4}(params[wBase + ${off}u], params[wBase + ${off + 1}u], params[wBase + ${off + 2}u], params[wBase + ${off + 3}u]);
-        m${pi}_0 += w * v0;
-        m${pi}_1 += w * v1;
-        m${pi}_2 += w * v2;
-        m${pi}_3 += w * v3;
-      }`);
+  const macLines = [];
+  for (let fk = 0; fk < 4; fk++) {
+    macLines.push(`        {`);
+    macLines.push(`          let wF = wBase + ${fk * cInV4 * cOutV4 * 4}u;`);
+    for (let pi = 0; pi < pBlk; pi++) {
+      const off = pi * 4;
+      macLines.push(
+        `          m${fk}_${pi} += ${t.M4}(params[wF + ${off}u], params[wF + ${off + 1}u], params[wF + ${off + 2}u], params[wF + ${off + 3}u]) * v${fk};`,
+      );
+    }
+    macLines.push(`        }`);
   }
 
-  // Phase 3 staged output transform (reusing ldsV with stride 17 on freq for zero bank conflicts)
-  const phase3Stages = [];
-  for (let pg = 0; pg < pGroups; pg++) {
-    const subStages = 4 / pStage; // 1 for f16 (pStage=4), 2 for f32 (pStage=2)
-    for (let ss = 0; ss < subStages; ss++) {
-      const piStart = ss * pStage;
-      const storeM = [];
-      for (let k = 0; k < pStage; k++) {
-        const pi = piStart + k;
-        storeM.push(`      ldsV[(${k}u * 16u + tGroup) * 17u + freq] = m${pi}_0;`);
-        storeM.push(`      ldsV[(${k}u * 16u + tGroup + 4u) * 17u + freq] = m${pi}_1;`);
-        storeM.push(`      ldsV[(${k}u * 16u + tGroup + 8u) * 17u + freq] = m${pi}_2;`);
-        storeM.push(`      ldsV[(${k}u * 16u + tGroup + 12u) * 17u + freq] = m${pi}_3;`);
-      }
-      const activeThreads = pStage * 16; // 64 for f16, 32 for f32
-      phase3Stages.push(`  {
-    if (pGroup == ${pg}u) {
-${storeM.join("\n")}
-    }
-    workgroupBarrier();
+  const slopeLoad = hasPrelu ? `        let slope = params[${preluOff}u + pIdx];\n` : "";
+  const act = activationExpr("val", activation, leakySlope, t, hasPrelu ? "slope" : null);
+  const resAdd = residualAdd ? `        val += resBuf[pPlane + gPix];\n` : "";
 
-    if (tid < ${activeThreads}u) {
-      let tileIdx = tid & 15u;
-      let pLocal = tid >> 4u;
-      let pIdx = ${pg * 4 + piStart}u + pLocal;
-      let tx = tileIdx & 3u;
-      let ty = tileIdx >> 2u;
-      let gx0 = wid.x * 8u + tx * 2u;
-      let gy0 = wid.y * 8u + ty * 2u;
-      if (gx0 < u.actW && gy0 < u.actH) {
-        let mBase = (pLocal * 16u + tileIdx) * 17u;
-        let q00 = ldsV[mBase + 0u];  let q01 = ldsV[mBase + 1u];  let q02 = ldsV[mBase + 2u];  let q03 = ldsV[mBase + 3u];
-        let q10 = ldsV[mBase + 4u];  let q11 = ldsV[mBase + 5u];  let q12 = ldsV[mBase + 6u];  let q13 = ldsV[mBase + 7u];
-        let q20 = ldsV[mBase + 8u];  let q21 = ldsV[mBase + 9u];  let q22 = ldsV[mBase + 10u]; let q23 = ldsV[mBase + 11u];
-        let q30 = ldsV[mBase + 12u]; let q31 = ldsV[mBase + 13u]; let q32 = ldsV[mBase + 14u]; let q33 = ldsV[mBase + 15u];
-
-        // A^T * M (rows)
-        let s00 = q00 + q10 + q20; let s01 = q01 + q11 + q21; let s02 = q02 + q12 + q22; let s03 = q03 + q13 + q23;
-        let s10 = q10 - q20 - q30; let s11 = q11 - q21 - q31; let s12 = q12 - q22 - q32; let s13 = q13 - q23 - q33;
-
-        // (A^T * M) * A (cols) + bias
-        let bias = params[pIdx];
-        var y00 = (s00 + s01 + s02) + bias;
-        var y01 = (s01 - s02 - s03) + bias;
-        var y10 = (s10 + s11 + s12) + bias;
-        var y11 = (s11 - s12 - s13) + bias;
-
-        let ox0 = u.actX + gx0;
-        let oy0 = u.actY + gy0;
-        let hasX1 = (gx0 + 1u) < u.actW;
-        let hasY1 = (gy0 + 1u) < u.actH;
+  const phase3Blocks = [];
+  for (let pb = 0; pb < pBlk; pb += p3Batch) {
+    const storeLds = [];
+    const writeOut = [];
+    for (let bi = 0; bi < p3Batch; bi++) {
+      const pi = pb + bi;
+      const bOff = bi * 1024;
+      storeLds.push(
+        `    lds[${bOff}u + (f0 + 0u) * 64u + lane] = m0_${pi};`,
+        `    lds[${bOff}u + (f0 + 1u) * 64u + lane] = m1_${pi};`,
+        `    lds[${bOff}u + (f0 + 2u) * 64u + lane] = m2_${pi};`,
+        `    lds[${bOff}u + (f0 + 3u) * 64u + lane] = m3_${pi};`,
+      );
+      writeOut.push(`      {
+        let pIdx = pBase + ${pi}u;
+        let bOff = ${bOff}u + p3Tile;
+        var val: ${t.V4};
+        if (p3SubY == 0u) {
+          let sEnd = lds[bOff + (0u + p3CEnd) * 64u] + lds[bOff + (4u + p3CEnd) * 64u] + lds[bOff + (8u + p3CEnd) * 64u];
+          let s1 = lds[bOff + 1u * 64u] + lds[bOff + 5u * 64u] + lds[bOff + 9u * 64u];
+          let s2 = lds[bOff + 2u * 64u] + lds[bOff + 6u * 64u] + lds[bOff + 10u * 64u];
+          val = select(sEnd + s1 + s2, s1 - s2 - sEnd, p3SubX == 1u) + params[pIdx];
+        } else {
+          let sEnd = lds[bOff + (4u + p3CEnd) * 64u] - lds[bOff + (8u + p3CEnd) * 64u] - lds[bOff + (12u + p3CEnd) * 64u];
+          let s1 = lds[bOff + 5u * 64u] - lds[bOff + 9u * 64u] - lds[bOff + 13u * 64u];
+          let s2 = lds[bOff + 6u * 64u] - lds[bOff + 10u * 64u] - lds[bOff + 14u * 64u];
+          val = select(sEnd + s1 + s2, s1 - s2 - sEnd, p3SubX == 1u) + params[pIdx];
+        }
         let pPlane = pIdx * planeStride;
-        let pix00 = oy0 * u.tileW + ox0;
-        let pix10 = pix00 + u.tileW;
-${slopeLoad}${res00}        outBuf[pPlane + pix00] = ${act00};
-        if (hasX1) {
-${res01}          outBuf[pPlane + pix00 + 1u] = ${act01};
-        }
-        if (hasY1) {
-${res10}          outBuf[pPlane + pix10] = ${act10};
-          if (hasX1) {
-${res11}            outBuf[pPlane + pix10 + 1u] = ${act11};
-          }
-        }
-      }
+${slopeLoad}${resAdd}        outBuf[pPlane + gPix] = ${act};
+      }`);
     }
+    const trailingBarrier = pb + p3Batch < pBlk ? "\n    workgroupBarrier();" : "";
+    phase3Blocks.push(`  {
+${storeLds.join("\n")}
     workgroupBarrier();
+    if (p3InAct) {
+${writeOut.join("\n")}
+    }${trailingBarrier}
   }`);
-    }
   }
 
-  return /* wgsl */ `${t.enable}
+  return /* wgsl */ `${enableHeader}
 ${TILE_PARAMS_STRUCT}
 
 const C_IN_V4: u32 = ${cInV4}u;
 const C_OUT_V4: u32 = ${cOutV4}u;
 const Z_BLK: u32 = ${zBlk}u;
-const WG_THREADS: u32 = ${wgThreads}u;
 
 @group(0) @binding(0) var<uniform> u: TileParams;
 @group(0) @binding(1) var<storage, read> inp: array<${t.V4}>;
 @group(0) @binding(2) var<storage, read> params: array<${t.V4}>;
 @group(0) @binding(3) var<storage, read_write> outBuf: array<${t.V4}>;
 ${resBinding}
-var<workgroup> ldsIn: array<${t.V4}, ${ldsInElems}>;
-var<workgroup> ldsV: array<${t.V4}, ${ldsVElems}>;
+var<workgroup> lds: array<${t.V4}, ${ldsElems}>;
 
-@compute @workgroup_size(${wgThreads}, 1, 1)
+@compute @workgroup_size(64, 4, 1)
 fn main(
-  @builtin(local_invocation_index) tid: u32,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(local_invocation_index) lidx: u32,
   @builtin(workgroup_id) wid: vec3<u32>,
 ) {
-  let baseX = i32(u.actX + wid.x * 8u) - 1;
-  let baseY = i32(u.actY + wid.y * 8u) - 1;
+  let lane = lid.x;
+  let wave = ${waveExpr};
+  let f0 = wave * 4u;
+  let pBase = wid.z * ${pBlk}u;
+
+  let baseX = i32(u.actX + wid.x * 16u) - 1;
+  let baseY = i32(u.actY + wid.y * 16u) - 1;
   let w = i32(u.tileW);
   let h = i32(u.tileH);
   let planeStride = u.tileW * u.tileH;
 
-  let tGroup = tid & 3u;
-  let pgFreq = tid >> 2u;
-  let pGroup = pgFreq % ${pGroups}u;
-  let freq = pgFreq / ${pGroups}u;
-  let pBase = pGroup * 4u;
+  let tx = lane & 7u;
+  let ty = lane >> 3u;
+  let gx0 = wid.x * 16u + tx * 2u;
+  let gy0 = wid.y * 16u + ty * 2u;
+  let inAct = (gx0 < u.actW && gy0 < u.actH);
+
+  // Each wave reads ONLY the 2 input rows needed for its B^T*d row!
+  let rOff0 = (ty * 2u) * 18u + tx * 2u;
+  let rA = select(select(rOff0 + 18u, rOff0 + 36u, wave == 2u), rOff0, wave == 0u);
+  let rB = select(select(rOff0 + 36u, rOff0 + 18u, wave == 2u), rOff0 + 54u, wave == 3u);
+  let isAdd = (wave == 1u);
 
 ${accDecls.join("\n")}
 
+  let wWaveBase = C_OUT_V4 + (f0 * C_IN_V4 * C_OUT_V4 + pBase) * 4u;
+
   for (var z0 = 0u; z0 < C_IN_V4; z0 += Z_BLK) {
     let zCount = min(Z_BLK, C_IN_V4 - z0);
-    let totalIn = zCount * 100u;
-    for (var idx = tid; idx < totalIn; idx += WG_THREADS) {
-      let zi = idx / 100u;
-      let pixIdx = idx - zi * 100u;
-      let py = pixIdx / 10u;
-      let px = pixIdx - py * 10u;
+    let totalIn = zCount * 324u;
+    for (var idx = lidx; idx < totalIn; idx += 256u) {
+      let zi = idx / 324u;
+      let pixIdx = idx - zi * 324u;
+      let py = pixIdx / 18u;
+      let px = pixIdx - py * 18u;
       let sx = baseX + i32(px);
       let sy = baseY + i32(py);
       let inBounds = (sx >= 0 && sx < w && sy >= 0 && sy < h);
       let gPix = select(0u, u32(sy) * u.tileW + u32(sx), inBounds);
-      ldsIn[idx] = select(${t.zeroV4}, inp[(z0 + zi) * planeStride + gPix], inBounds);
+      lds[idx] = select(${t.zeroV4}, inp[(z0 + zi) * planeStride + gPix], inBounds);
     }
     workgroupBarrier();
 
-    // Cooperative B^T * d * B for all (tile in 0..15, zi in 0..zCount-1)
-    let totalTx = zCount * 16u;
-    if (tid < totalTx) {
-      let tileIdx = tid & 15u;
-      let zi = tid >> 4u;
-      let tx = (tileIdx & 3u) * 2u;
-      let ty = (tileIdx >> 2u) * 2u;
-      let r0 = zi * 100u + ty * 10u + tx;
-      let r1 = r0 + 10u;
-      let r2 = r1 + 10u;
-      let r3 = r2 + 10u;
+    if (inAct) {
+      for (var zi = 0u; zi < zCount; zi++) {
+        let zTile = zi * 324u;
+        let a0 = lds[zTile + rA];      let a1 = lds[zTile + rA + 1u];
+        let a2 = lds[zTile + rA + 2u]; let a3 = lds[zTile + rA + 3u];
+        let b0 = lds[zTile + rB];      let b1 = lds[zTile + rB + 1u];
+        let b2 = lds[zTile + rB + 2u]; let b3 = lds[zTile + rB + 3u];
 
-      let d00 = ldsIn[r0]; let d01 = ldsIn[r0 + 1u]; let d02 = ldsIn[r0 + 2u]; let d03 = ldsIn[r0 + 3u];
-      let d10 = ldsIn[r1]; let d11 = ldsIn[r1 + 1u]; let d12 = ldsIn[r1 + 2u]; let d13 = ldsIn[r1 + 3u];
-      let d20 = ldsIn[r2]; let d21 = ldsIn[r2 + 1u]; let d22 = ldsIn[r2 + 2u]; let d23 = ldsIn[r2 + 3u];
-      let d30 = ldsIn[r3]; let d31 = ldsIn[r3 + 1u]; let d32 = ldsIn[r3 + 2u]; let d33 = ldsIn[r3 + 3u];
+        // wave 0: d0-d2, wave 1: d1+d2, wave 2: d2-d1, wave 3: d1-d3
+        let t0 = select(a0 - b0, a0 + b0, isAdd);
+        let t1 = select(a1 - b1, a1 + b1, isAdd);
+        let t2 = select(a2 - b2, a2 + b2, isAdd);
+        let t3 = select(a3 - b3, a3 + b3, isAdd);
 
-      // Column transform: B^T * d
-      let t00 = d00 - d20; let t01 = d01 - d21; let t02 = d02 - d22; let t03 = d03 - d23;
-      let t10 = d10 + d20; let t11 = d11 + d21; let t12 = d12 + d22; let t13 = d13 + d23;
-      let t20 = d20 - d10; let t21 = d21 - d11; let t22 = d22 - d12; let t23 = d23 - d13;
-      let t30 = d10 - d30; let t31 = d11 - d31; let t32 = d12 - d32; let t33 = d13 - d33;
+        let v0 = t0 - t2;
+        let v1 = t1 + t2;
+        let v2 = t2 - t1;
+        let v3 = t1 - t3;
 
-      // Row transform: (B^T * d) * B -> ldsV[(freq * Z_BLK + zi) * 16 + tileIdx]
-      let fStride = Z_BLK * 16u;
-      let zOff = zi * 16u + tileIdx;
-      ldsV[0u * fStride + zOff] = t00 - t02;
-      ldsV[1u * fStride + zOff] = t01 + t02;
-      ldsV[2u * fStride + zOff] = t02 - t01;
-      ldsV[3u * fStride + zOff] = t01 - t03;
-
-      ldsV[4u * fStride + zOff] = t10 - t12;
-      ldsV[5u * fStride + zOff] = t11 + t12;
-      ldsV[6u * fStride + zOff] = t12 - t11;
-      ldsV[7u * fStride + zOff] = t11 - t13;
-
-      ldsV[8u * fStride + zOff] = t20 - t22;
-      ldsV[9u * fStride + zOff] = t21 + t22;
-      ldsV[10u * fStride + zOff] = t22 - t21;
-      ldsV[11u * fStride + zOff] = t21 - t23;
-
-      ldsV[12u * fStride + zOff] = t30 - t32;
-      ldsV[13u * fStride + zOff] = t31 + t32;
-      ldsV[14u * fStride + zOff] = t32 - t31;
-      ldsV[15u * fStride + zOff] = t31 - t33;
-    }
-    workgroupBarrier();
-
-    // Batched frequency GEMM: all WG_THREADS active (16 freqs x pGroups x 4 tile-lanes)
-    for (var zi = 0u; zi < zCount; zi++) {
-${gemmLines.join("\n")}
+        let wBase = wWaveBase + (z0 + zi) * C_OUT_V4 * 4u;
+${macLines.join("\n")}
+      }
     }
     workgroupBarrier();
   }
 
-${phase3Stages.join("\n")}
+  // Coalesced Phase-3 pixel mapping: 16 consecutive lanes write 16 contiguous pixels per row,
+  // with p3SubY wave-uniform (zero branch divergence across all 64 lanes).
+  let p3SubY = wave >> 1u;
+  let p3Ty = (wave & 1u) * 4u + (lane >> 4u);
+  let p3OxL = lane & 15u;
+  let p3SubX = p3OxL & 1u;
+  let p3CEnd = select(0u, 3u, p3SubX == 1u);
+  let p3Tile = p3Ty * 8u + (p3OxL >> 1u);
+  let p3Ox = wid.x * 16u + p3OxL;
+  let p3Oy = wid.y * 16u + p3Ty * 2u + p3SubY;
+  let p3InAct = (p3Ox < u.actW && p3Oy < u.actH);
+  let gPix = (u.actY + p3Oy) * u.tileW + (u.actX + p3Ox);
+
+${phase3Blocks.join("\n")}
 }
 `;
 }
