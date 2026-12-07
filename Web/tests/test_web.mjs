@@ -17,11 +17,15 @@ import {
 } from "../src/color.js";
 import { CpuUpscaler } from "../src/cpu.js";
 import {
+  buildBufferToTextureShader,
   buildConvDenseShader,
   buildConvIn3Shader,
   buildConvWinogradF23Shader,
   buildFinalD2SRgbOutShader,
+  buildFinalD2SWinogradF23Shader,
   buildPresentShader,
+  useWinogradD2S,
+  useWinogradF23,
 } from "../src/shaders.js";
 import { planTiles } from "../src/tiling.js";
 
@@ -106,17 +110,25 @@ test("WGSL shader builders emit valid f32/f16 shaders for scale 2/4 and bilinear
   for (const useF16 of [false, true]) {
     const sIn = buildConvIn3Shader({ cOutV4: 4, useF16 });
     const sDense = buildConvDenseShader({ cInV4: 4, cOutV4: 4, activation: "leaky_relu", leakySlope: 0.1, residualAdd: true, useF16 });
-    const sWino = buildConvWinogradF23Shader({ cInV4: 8, cOutV4: 8, activation: "prelu", preluSlopes: new Array(32).fill(0.1), residualAdd: true, useF16 });
+    const sWino = buildConvWinogradF23Shader({ cInV4: 8, cOutV4: 8, activation: "prelu", preluSlopes: new Array(32).fill(0.1), residualAdd: true, useF16, useSubgroups: false });
+    const sWinoSub = buildConvWinogradF23Shader({ cInV4: 12, cOutV4: 12, activation: "prelu", preluSlopes: new Array(48).fill(0.1), residualAdd: false, useF16, useSubgroups: true, maxWorkgroupStorageBytes: 32768 });
+    const sD2SWino = buildFinalD2SWinogradF23Shader({ cInV4: 8, scale: 2, inputSkip: true, skipMode: "bilinear", useF16, useSubgroups: true, maxWorkgroupStorageBytes: 32768 });
     assert.match(sIn, /var<storage, read> srcBuf: array<u32>/);
     assert.match(sIn, /unpack4x8unorm/);
     assert.match(sDense, /var<storage, read> resBuf:/);
     assert.match(sDense, /resBuf\[0u \* planeStride \+ outPix\]/);
     assert.match(sWino, /var<workgroup> lds:/);
     assert.match(sWino, /var<storage, read> resBuf:/);
+    assert.doesNotMatch(sWino, /enable subgroups;/);
+    assert.match(sWinoSub, /enable subgroups;/);
+    assert.match(sWinoSub, /subgroupBroadcastFirst\(lid\.y\)/);
+    assert.match(sD2SWino, /array<vec2<u32>>/);
+    assert.match(sD2SWino, /pack4x8unorm/);
     if (useF16) {
       assert.match(sIn, /^enable f16;/);
       assert.match(sDense, /mat4x4<f16>/);
       assert.match(sWino, /mat4x4<f16>/);
+      assert.match(sD2SWino, /mat4x4<f16>/);
     }
 
     for (const scale of [2, 4]) {
@@ -137,6 +149,13 @@ test("WGSL shader builders emit valid f32/f16 shaders for scale 2/4 and bilinear
       }
     }
   }
+  assert.equal(useWinogradF23({ cInV4: 2, cOutV4: 2 }), false);
+  assert.equal(useWinogradF23({ cInV4: 8, cOutV4: 8 }), true);
+  assert.equal(useWinogradD2S({ cInV4: 8, scale: 2, useF16: true, maxWorkgroupStorageBytes: 16384 }), true);
+  assert.equal(useWinogradD2S({ cInV4: 8, scale: 2, useF16: false, maxWorkgroupStorageBytes: 16384 }), false);
+  assert.equal(useWinogradD2S({ cInV4: 8, scale: 2, useF16: false, maxWorkgroupStorageBytes: 32768 }), true);
+  assert.equal(useWinogradD2S({ cInV4: 8, scale: 4, useF16: true, maxWorkgroupStorageBytes: 32768 }), false);
+  assert.match(buildBufferToTextureShader(), /textureStore/);
   assert.match(buildPresentShader(), /fn fsMain/);
 });
 

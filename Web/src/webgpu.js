@@ -868,9 +868,11 @@ export class WebGPUUpscaler {
         const d = entry.dispatch;
         const bg = l === 0 ? entryBg : l === numLayers - 1 ? d2sBg : midBgs[l];
         dynOffset[0] = slot * align;
+        const parX = d.winograd ? (t.srcX + actX) & 1 : 0;
+        const parY = d.winograd ? (t.srcY + actY) & 1 : 0;
         pass.setPipeline(entry.pipeline);
         pass.setBindGroup(0, bg, dynOffset);
-        pass.dispatchWorkgroups(Math.ceil(actW / d.outTileX), Math.ceil(actH / d.outTileY), d.gz);
+        pass.dispatchWorkgroups(Math.ceil((actW + parX) / d.outTileX), Math.ceil((actH + parY) / d.outTileY), d.gz);
         slot++;
       }
     }

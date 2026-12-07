@@ -272,17 +272,19 @@ fn main(
   let f0 = wave * 4u;
   let pBase = wid.z * ${pBlk}u;
 
-  let baseX = i32(u.actX + wid.x * 16u) - 1;
-  let baseY = i32(u.actY + wid.y * 16u) - 1;
+  let baseX = i32(u.actX + wid.x * 16u) - 1 - i32((u.srcX + u.actX) & 1u);
+  let baseY = i32(u.actY + wid.y * 16u) - 1 - i32((u.srcY + u.actY) & 1u);
+  let parX = i32((u.srcX + u.actX) & 1u);
+  let parY = i32((u.srcY + u.actY) & 1u);
   let w = i32(u.tileW);
   let h = i32(u.tileH);
   let planeStride = u.tileW * u.tileH;
 
   let tx = lane & 7u;
   let ty = lane >> 3u;
-  let gx0 = wid.x * 16u + tx * 2u;
-  let gy0 = wid.y * 16u + ty * 2u;
-  let inAct = (gx0 < u.actW && gy0 < u.actH);
+  let gx0 = i32(wid.x * 16u + tx * 2u) - parX;
+  let gy0 = i32(wid.y * 16u + ty * 2u) - parY;
+  let inAct = (gx0 + 1 >= 0 && gx0 < i32(u.actW) && gy0 + 1 >= 0 && gy0 < i32(u.actH));
 
   // Each wave reads ONLY the 2 input rows needed for its B^T*d row!
   let rOff0 = (ty * 2u) * 18u + tx * 2u;
@@ -344,10 +346,10 @@ ${macLines.join("\n")}
   let p3SubX = p3OxL & 1u;
   let p3CEnd = select(0u, 3u, p3SubX == 1u);
   let p3Tile = p3Ty * 8u + (p3OxL >> 1u);
-  let p3Ox = wid.x * 16u + p3OxL;
-  let p3Oy = wid.y * 16u + p3Ty * 2u + p3SubY;
-  let p3InAct = (p3Ox < u.actW && p3Oy < u.actH);
-  let gPix = (u.actY + p3Oy) * u.tileW + (u.actX + p3Ox);
+  let p3Ox = i32(wid.x * 16u + p3OxL) - parX;
+  let p3Oy = i32(wid.y * 16u + p3Ty * 2u + p3SubY) - parY;
+  let p3InAct = (p3Ox >= 0 && p3Ox < i32(u.actW) && p3Oy >= 0 && p3Oy < i32(u.actH));
+  let gPix = select(0u, (u.actY + u32(p3Oy)) * u.tileW + (u.actX + u32(p3Ox)), p3InAct);
 
 ${phase3Blocks.join("\n")}
 }
@@ -1057,8 +1059,8 @@ ${p3Blocks.join("\n")}
     srcTileW,
     lxExpr: "p3OxL",
     lyExpr: "p3OyL",
-    oxExpr: "p3Ox",
-    oyExpr: "p3Oy",
+    oxExpr: "u32(p3Ox)",
+    oyExpr: "u32(p3Oy)",
   });
 
   return /* wgsl */ `${enableHeader}
@@ -1096,8 +1098,10 @@ fn main(
   let wave = ${waveExpr};
   let f0 = wave * 4u;
 
-  let baseX = i32(u.actX + wid.x * 16u) - 1;
-  let baseY = i32(u.actY + wid.y * 16u) - 1;
+  let parX = i32((u.srcX + u.actX) & 1u);
+  let parY = i32((u.srcY + u.actY) & 1u);
+  let baseX = i32(u.actX + wid.x * 16u) - 1 - parX;
+  let baseY = i32(u.actY + wid.y * 16u) - 1 - parY;
   let w = i32(u.tileW);
   let h = i32(u.tileH);
   let planeStride = u.tileW * u.tileH;
@@ -1120,9 +1124,9 @@ fn main(
 
   let tx = lane & 7u;
   let ty = lane >> 3u;
-  let gx0 = wid.x * 16u + tx * 2u;
-  let gy0 = wid.y * 16u + ty * 2u;
-  let inAct = (gx0 < u.actW && gy0 < u.actH);
+  let gx0 = i32(wid.x * 16u + tx * 2u) - parX;
+  let gy0 = i32(wid.y * 16u + ty * 2u) - parY;
+  let inAct = (gx0 + 1 >= 0 && gx0 < i32(u.actW) && gy0 + 1 >= 0 && gy0 < i32(u.actH));
 
   let rOff0 = (ty * 2u) * 18u + tx * 2u;
   let rA = select(select(rOff0 + 18u, rOff0 + 36u, wave == 2u), rOff0, wave == 0u);
@@ -1136,16 +1140,16 @@ fn main(
   let p3SubX = p3OxL & 1u;
   let p3CEnd = select(0u, 3u, p3SubX == 1u);
   let p3Tile = p3Ty * 8u + (p3OxL >> 1u);
-  let p3Ox = wid.x * 16u + p3OxL;
-  let p3Oy = wid.y * 16u + p3OyL;
-  let p3InAct = (p3Ox < u.actW && p3Oy < u.actH);
+  let p3Ox = i32(wid.x * 16u + p3OxL) - parX;
+  let p3Oy = i32(wid.y * 16u + p3OyL) - parY;
+  let p3InAct = (p3Ox >= 0 && p3Ox < i32(u.actW) && p3Oy >= 0 && p3Oy < i32(u.actH));
 
 ${accOutDecls.join("\n")}
 
 ${passBlocks.join("\n")}
 
-  let sBaseX = i32(u.actX + wid.x * 16u) - ${srcPad};
-  let sBaseY = i32(u.actY + wid.y * 16u) - ${srcPad};
+  let sBaseX = i32(u.actX + wid.x * 16u) - ${srcPad} - parX;
+  let sBaseY = i32(u.actY + wid.y * 16u) - ${srcPad} - parY;
   let maxX = w - 1;
   let maxY = h - 1;
   for (var idx = lidx; idx < SRC_TILE_AREA; idx += 256u) {
